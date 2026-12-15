@@ -1,0 +1,17 @@
+[package]
+name = "rustbox-discovery"
+description = "MNDP neighbor discovery and raw Layer 2 access for RustBox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustbox-protocol = { path = "../rustbox-protocol" }
+tokio.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+pnet_packet.workspace = true
+pnet_datalink.workspace = true
+async-trait = "0.1"

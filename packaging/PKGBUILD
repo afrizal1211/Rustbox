@@ -1,0 +1,28 @@
+# Maintainer: RustBox maintainers <maintainers@rustbox.invalid>
+pkgname=rustbox
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Winbox-style MikroTik RouterOS management client"
+arch=('x86_64' 'aarch64')
+url="https://example.invalid/rustbox"
+license=('MIT')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo' 'rust')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/rustbox-$pkgver"
+    cargo build --release --locked
+}
+
+package() {
+    cd "$srcdir/rustbox-$pkgver"
+    install -Dm755 target/release/rustbox "$pkgdir/usr/bin/rustbox"
+    install -Dm644 packaging/rustbox.desktop \
+        "$pkgdir/usr/share/applications/rustbox.desktop"
+    install -Dm644 packaging/rustbox.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/rustbox.svg"
+    install -Dm755 packaging/setup-l2-caps.sh \
+        "$pkgdir/usr/share/rustbox/setup-l2-caps.sh"
+}

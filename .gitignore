@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+*.img
+*.img.zip
+.projectmem/
+
+# OS / editor temp files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

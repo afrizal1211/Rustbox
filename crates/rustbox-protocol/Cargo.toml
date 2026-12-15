@@ -1,0 +1,29 @@
+[package]
+name = "rustbox-protocol"
+description = "RouterOS API word, MNDP and login protocol codecs for RustBox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+md-5.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+async-trait = "0.1"
+sha2.workspace = true
+secrecy.workspace = true
+zeroize.workspace = true
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+rand = "0.8"
+hmac = "0.12"
+sha1 = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+
+[dev-dependencies]
+rustbox-storage = { path = "../rustbox-storage" }
