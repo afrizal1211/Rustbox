@@ -1,10 +1,30 @@
 # RustBox
 
-Native, lightweight MikroTik Winbox-style desktop client written in Rust.
+Native, lightweight MikroTik Winbox-style desktop client written in Rust,
+targeting RouterOS v6.43+ and v7.
 
-- **UI:** eframe/egui MDI workspace with multi-router tabs
-- **Protocols:** RouterOS API (8728/8729), Winbox M2 (8291), MNDP, MAC-Telnet, RoMON
-- **Platforms:** Linux, macOS, Windows
+RustBox is a multi-router MDI workspace: every router gets its own tab with
+independent windows, geometry, terminal, Safe Mode state and reconnect
+supervisor. It speaks several MikroTik transports:
+
+- **RouterOS API / TLS (8728/8729):** length-prefixed API words, plaintext
+  login for v6.43+ and MD5 challenge-response for older builds, with
+  Trust-On-First-Use SHA-256 certificate pinning for TLS.
+- **Winbox M2 (8291):** chunked M2 TLV framing, EC-SRP5 authentication, an
+  AES-128-CBC + HMAC-SHA1 encrypted session, handler-catalog translation and
+  an `as-value` terminal fallback for paths the catalog does not know.
+  Winbox coverage is experimental and validated against the CHR lab.
+- **MNDP (UDP 5678):** live neighbor discovery with interface, identity,
+  version, platform, board, MAC, IPv4/IPv6 and uptime.
+- **MAC-Telnet (raw Ethernet 0x8822 / UDP 20561):** 22-byte MAC-Telnet
+  header, control packets, cumulative counters, ACKs, retransmission and
+  keepalive, over a NIC-bound raw `pnet` path when permitted.
+- **RoMON (0x88BF):** multicast discovery, source-routed multi-hop frames,
+  a Dijkstra mesh table, gateway discovery and an SSH-based gateway bridge.
+
+The application runs on Linux and Windows (macOS builds are also produced).
+Layer 2 features need `CAP_NET_RAW` on Linux or Npcap + Administrator on
+Windows; without those RustBox degrades cleanly to IP-only mode.
 
 ## Build
 
@@ -30,6 +50,14 @@ target/release/rustbox
 
 Layer 2 discovery (MAC-Telnet, raw RoMON) needs `CAP_NET_RAW` on Linux or
 Npcap + Administrator on Windows. Without it RustBox stays in IP-only mode.
+
+## Vibecoded
+
+RustBox was **vibecoded**: it was built through iterative AI-assisted pair
+programming, where each protocol slice was designed, implemented, reviewed
+and corrected in conversation. Correctness is backed by 158 passing tests
+(plus opt-in live tests) and a QEMU RouterOS CHR lab harness for integration
+checks.
 
 ## Live CHR integration tests
 
@@ -65,6 +93,28 @@ crates/rustbox-discovery  MNDP, MAC-Telnet, raw L2, RoMON mesh
 crates/rustbox-storage    TOML config, keyring secrets, catalog cache
 crates/rustbox-ui         eframe/egui MDI application
 ```
+
+## Credits & Acknowledgments
+
+RustBox stands on a large Rust ecosystem:
+
+- **GUI:** `eframe` and `egui` (immediate-mode MDI windows, tables and
+  plots), `egui_plot`.
+- **Async runtime:** `tokio`, `tokio-rustls`, `tokio-util`.
+- **Networking:** `pnet` / `pnet_packet` / `pnet_datalink` for raw Ethernet,
+  `socket2`, and `rustls` for TLS.
+- **Terminal:** `russh` for SSH PTY sessions.
+- **Cryptography:** RustCrypto `aes`, `cbc`, `sha1`, `sha2`, `hmac`, plus
+  `md-5`; the Winbox HKDF construction and EC-SRP5 curve arithmetic use
+  `num-bigint` / `num-traits`.
+- **Secret handling:** `zeroize` and `secrecy`.
+- **Storage:** `keyring` for OS credentials, `serde` and `toml` for config.
+- **Desktop integration:** `rfd` for file dialogs, `winresource` for the
+  Windows icon and version resource.
+- **Community MikroTik protocol documentation:** MikroTik's RouterOS API and
+  RoMON manuals, the MAC-Telnet project, and public Winbox M2 / EC-SRP5
+  research (including Margin Research's MikroTik authentication work,
+  tik4net's Winbox findings and the winbox-terminal-protocol project).
 
 ## License
 
