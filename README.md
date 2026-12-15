@@ -132,12 +132,23 @@ CHR_IMG=/path/to/routeros-chr.img ./scripts/chr-lab.sh
 cargo test --workspace -- --ignored
 ```
 
-`scripts/chr-lab.ps1` is the Windows equivalent. Default endpoints:
+Windows equivalent:
+
+```powershell
+# Download a RouterOS CHR image, then either:
+$env:CHR_IMG = "C:\images\chr-7.20.8.img"
+# or place images\chr-<version>.img and set the version (default 7.20.8):
+$env:CHR_VER = "7.20.8"
+.\scripts\chr-lab.ps1
+```
+
+Default endpoints:
 
 | Service | Host |
 |---|---|
 | chr-gw API | `127.0.0.1:18728` |
 | chr-gw Winbox | `127.0.0.1:18291` |
+| chr-gw SSH | `127.0.0.1:12222` |
 | chr-leaf API | `127.0.0.1:28728` |
 | chr-leaf Winbox | `127.0.0.1:28291` |
 
