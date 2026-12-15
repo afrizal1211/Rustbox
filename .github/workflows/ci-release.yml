@@ -41,14 +41,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
             name: linux-x86_64
             binary: rustbox
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            name: macos-aarch64
-            binary: rustbox
-          - os: macos-13
-            target: x86_64-apple-darwin
-            name: macos-x86_64
-            binary: rustbox
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             name: windows-x86_64
@@ -92,12 +84,6 @@ jobs:
           Copy-Item target/${{ matrix.target }}/release/rustbox.exe dist/
           Copy-Item packaging/rustbox.ico, packaging/install-windows.ps1 dist/
           Compress-Archive -Path dist/* -DestinationPath rustbox-${{ matrix.name }}.zip
-      - name: Package macOS artifact
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/rustbox dist/
-          tar -C dist -czf rustbox-${{ matrix.name }}.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
           name: rustbox-${{ matrix.name }}

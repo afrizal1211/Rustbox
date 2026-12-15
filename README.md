@@ -22,17 +22,63 @@ supervisor. It speaks several MikroTik transports:
 - **RoMON (0x88BF):** multicast discovery, source-routed multi-hop frames,
   a Dijkstra mesh table, gateway discovery and an SSH-based gateway bridge.
 
-The application runs on Linux and Windows (macOS builds are also produced).
+The application ships prebuilt releases for Linux and Windows. macOS is
+unsupported in prebuilt releases but can be compiled locally from source.
 Layer 2 features need `CAP_NET_RAW` on Linux or Npcap + Administrator on
 Windows; without those RustBox degrades cleanly to IP-only mode.
 
-## Build
+## Building from Source
+
+Prerequisites: Rust `stable` (via [rustup](https://rustup.rs)), Git, and a C
+toolchain for your platform.
+
+### Linux
+
+Arch / EndeavourOS:
 
 ```sh
+sudo pacman -S --needed base-devel pkgconf libxkbcommon libxkbcommon-x11 gtk3 dbus
+```
+
+Debian / Ubuntu:
+
+```sh
+sudo apt update
+sudo apt install -y build-essential pkg-config libxkbcommon-dev \
+    libxkbcommon-x11-dev libgtk-3-dev libdbus-1-dev
+```
+
+### Windows
+
+Install Rust stable with the MSVC toolchain and the Visual Studio C++ build
+tools, plus [Npcap](https://npcap.com) for Layer 2 access. For the Npcap SDK,
+extract it and point `LIB` at the 64-bit libraries before building:
+
+```powershell
+$env:LIB = "C:\npcap-sdk\Lib\x64;$env:LIB"
+```
+
+### Build
+
+```sh
+git clone https://github.com/afrizal1211/Rustbox.git
+cd Rustbox
 cargo build --release --bin rustbox
 ```
 
 The binary is `target/release/rustbox` (`rustbox.exe` on Windows).
+
+### macOS
+
+macOS is unsupported in prebuilt releases, but it can be compiled locally
+from source with Xcode command-line tools and Rust stable:
+
+```sh
+xcode-select --install
+cargo build --release --bin rustbox
+```
+
+Raw Layer 2 access may require elevated BPF permissions.
 
 ## Run
 
