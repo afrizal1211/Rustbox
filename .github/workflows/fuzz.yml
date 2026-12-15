@@ -1,0 +1,61 @@
+name: Fuzz
+
+on:
+  push:
+    paths:
+      - "crates/rustbox-protocol/**"
+      - "crates/rustbox-discovery/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  pull_request:
+    paths:
+      - "crates/rustbox-protocol/**"
+      - "crates/rustbox-discovery/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+  schedule:
+    # Weekly, Monday 04:00 UTC.
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_m2_frame
+          - fuzz_as_value
+          - fuzz_mndp
+          - fuzz_romon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          cache-bin: "true"
+      - name: Install cargo-fuzz and clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          cargo install cargo-fuzz --locked
+      - name: Run ${{ matrix.target }} for 30 seconds
+        run: |
+          cargo fuzz run ${{ matrix.target }} fuzz/seeds/${{ matrix.target }} -- -max_total_time=30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

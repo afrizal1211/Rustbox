@@ -120,3 +120,5 @@ Supporting material:
 - [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) — audit scope, findings and fixes.
 - [`fuzz/`](fuzz/) harnesses: `fuzz_m2_frame`, `fuzz_as_value`,
   `fuzz_mndp`, `fuzz_romon`.
+- `.github/workflows/fuzz.yml` runs 30-second `cargo-fuzz` smoke checks for
+  each harness on relevant pushes, weekly, and on demand.

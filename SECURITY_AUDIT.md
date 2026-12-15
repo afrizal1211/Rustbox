@@ -92,8 +92,11 @@ four crates above.
   fuzzing in CI. Four `cargo-fuzz` (`libfuzzer-sys`) targets now live under
   `fuzz/fuzz_targets/` for M2 frames/encrypted envelopes, `as-value` parsing
   and command sanitization, MNDP, and RoMON L2 frames, with seed corpora in
-  `fuzz/seeds/`. `nightly` and `cargo-fuzz` are not installed in this
-  environment, so the 10-second smoke runs were not executed here.
+  `fuzz/seeds/`. Continuous 30-second smoke checks for all four targets run
+  in `.github/workflows/fuzz.yml` (nightly, `cargo-fuzz`, on relevant pushes,
+  weekly, and on demand). `nightly` and `cargo-fuzz` are not installed in the
+  local audit environment, so the 10-second smoke runs were not executed
+  there.
 
 ## Config Diff and packaging
 
