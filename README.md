@@ -196,6 +196,12 @@ RustBox stands on a large Rust ecosystem:
   research (including Margin Research's MikroTik authentication work,
   tik4net's Winbox findings and the winbox-terminal-protocol project).
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for supported versions, transport trust
+boundaries and private vulnerability reporting, and
+[SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the audit findings and fixes.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
