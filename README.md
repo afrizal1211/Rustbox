@@ -55,9 +55,24 @@ Npcap + Administrator on Windows. Without it RustBox stays in IP-only mode.
 
 RustBox was **vibecoded**: it was built through iterative AI-assisted pair
 programming, where each protocol slice was designed, implemented, reviewed
-and corrected in conversation. Correctness is backed by 158 passing tests
+and corrected in conversation. Correctness is backed by 178 passing tests
 (plus opt-in live tests) and a QEMU RouterOS CHR lab harness for integration
 checks.
+
+## v0.2.0 highlights
+
+- **Version-aware schema adapter:** detects RouterOS v6 vs v7 at session
+  init and selects the matching routing, BGP, OSPF and CapsMAN API paths.
+- **Routing window:** unified RIB with BGP/OSPF/static filters and prefix
+  search, BGP session state badges with reset, and OSPF instances, areas
+  and neighbors.
+- **CapsMAN window:** controller status, managed radios, provisioning rules
+  and live registrations with signal quality colours, kick and provision
+  actions.
+- **Config Diff window:** live router, saved snapshot or another open tab
+  on each side; unified or side-by-side diff; gzip snapshot persistence;
+  export or apply the generated `.rsc` patch, optionally in Safe Mode.
+
 
 ## Live CHR integration tests
 
@@ -75,15 +90,34 @@ cargo test --workspace -- --ignored
 
 | Service | Host |
 |---|---|
-| node1 API | `127.0.0.1:18728` |
-| node1 Winbox | `127.0.0.1:18291` |
-| node2 API | `127.0.0.1:18729` |
-| node2 Winbox | `127.0.0.1:18292` |
+| chr-gw API | `127.0.0.1:18728` |
+| chr-gw Winbox | `127.0.0.1:18291` |
+| chr-leaf API | `127.0.0.1:28728` |
+| chr-leaf Winbox | `127.0.0.1:28291` |
 
-Override with `CHR_API`, `CHR_WINBOX`, `CHR_USER`, `CHR_PASS`.
+Override with `CHR_API`, `CHR_WINBOX`, `RUSTBOX_CHR_LEAF_API`, `CHR_USER`,
+`CHR_PASS`.
 
 The Safe Mode rollback test needs RouterOS 7.18 or newer and takes
 roughly ten seconds.
+
+## Wire-level notes (RouterOS 7.20.8 CHR audit)
+
+- API boolean attributes with an empty value mean true (`=dynamic=`).
+  Parsers accept `""`, `"true"` and `"yes"`.
+- `/export` over the API returns no rows. RustBox runs
+  `/export file=<name>`, reads the `.rsc` contents from `/file/print`, and
+  removes the temporary file.
+- Winbox 8291: EC-SRP5 authentication completes against CHR, and encrypted
+  M2 replies decode successfully. `SYS_REQID` is a `u8`, the HMAC key is
+  20 bytes, and HMAC covers the plaintext M2 message only (random IV, no
+  on-wire sequence). `/system/resource/print`, `/system/identity/print`,
+  `/interface/print` and `/ip/address/print` have all been exercised live;
+  the latter two run through the mepty terminal fallback. Static `.jg`
+  catalog retrieval via mproxy `[2,2]` returned M2 status `0xFE0006` on
+  7.20.8, so the catalog cache is not populated from the router yet.
+- CHR NIC naming is driver-dependent; the live tests detect the transit
+  interface instead of assuming `ether2`.
 
 ## Workspace
 
@@ -119,3 +153,8 @@ RustBox stands on a large Rust ecosystem:
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) and the
+[v0.2.0 release notes](RELEASE_NOTES_v0.2.0.md).
