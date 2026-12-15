@@ -5,6 +5,10 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "cargo not found; install Rust from https://rustup.rs"
+}
+
 Write-Host "Building RustBox..."
 cargo build --release --bin rustbox
 

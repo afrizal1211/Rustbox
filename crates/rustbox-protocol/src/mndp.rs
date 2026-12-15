@@ -90,6 +90,13 @@ pub enum MndpError {
 
 /// Parse an MNDP datagram.
 ///
+/// Alias for [`parse_mndp`] used by embedders and fuzz targets.
+pub fn parse_mndp_packet(data: &[u8]) -> Result<MndpPacket, MndpError> {
+    parse_mndp(data)
+}
+
+/// Parse an MNDP datagram.
+///
 /// Unknown TLV types are kept in [`MndpPacket::tlvs`] and never panic.
 /// A TLV with a bogus length returns an error for the whole datagram,
 /// matching RouterOS, which drops malformed announcements.

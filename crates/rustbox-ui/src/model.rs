@@ -300,7 +300,10 @@ fn get(attributes: &RosAttributes, key: &str) -> String {
 }
 
 fn parse_bool(value: Option<&String>) -> bool {
-    matches!(value.map(String::as_str), Some("true") | Some("yes"))
+    matches!(
+        value.map(String::as_str),
+        Some("") | Some("true") | Some("yes")
+    )
 }
 
 fn parse_u64(value: Option<&String>) -> u64 {

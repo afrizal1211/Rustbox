@@ -145,6 +145,7 @@ pub struct RouterOsSession {
     pending: Arc<Mutex<HashMap<u32, UnboundedSender<ApiReply>>>>,
     next_tag: AtomicU32,
     shutdown: tokio::sync::watch::Sender<bool>,
+    router_version: Arc<Mutex<crate::version::RouterVersion>>,
 }
 
 impl Drop for RouterOsSession {
@@ -223,6 +224,7 @@ impl RouterOsSession {
             pending,
             next_tag: AtomicU32::new(1),
             shutdown,
+            router_version: Arc::new(Mutex::new(crate::version::RouterVersion::Unknown)),
         })
     }
 
@@ -272,6 +274,16 @@ impl RouterOsSession {
     /// Stop the background reader and close pending streams.
     pub fn close(&self) {
         let _ = self.shutdown.send(true);
+    }
+
+    /// Record the RouterOS generation detected during session init.
+    pub fn set_router_version(&self, version: crate::version::RouterVersion) {
+        *self.router_version.lock().expect("version mutex poisoned") = version;
+    }
+
+    /// Detected RouterOS generation.
+    pub fn router_version(&self) -> crate::version::RouterVersion {
+        *self.router_version.lock().expect("version mutex poisoned")
     }
 }
 
@@ -675,17 +687,46 @@ impl rustls::client::danger::ServerCertVerifier for TofuCertificate {
         _intermediates: &[rustls::pki_types::CertificateDer<'_>],
         _server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
-        _now: rustls::pki_types::UnixTime,
+        now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if end_entity.is_empty() {
+            return Err(rustls::Error::General(String::from(
+                "empty server certificate",
+            )));
+        }
+
         let fingerprint = certificate_fingerprint(end_entity.as_ref());
         if let Ok(mut slot) = self.observed.lock() {
             *slot = Some(fingerprint.clone());
         }
 
-        match &self.expected {
-            Some(expected) if expected.eq_ignore_ascii_case(&fingerprint) => {
-                Ok(rustls::client::danger::ServerCertVerified::assertion())
+        // An explicit pin is the user's approval and overrides expiry.
+        if let Some(expected) = &self.expected {
+            if expected.eq_ignore_ascii_case(&fingerprint) {
+                return Ok(rustls::client::danger::ServerCertVerified::assertion());
             }
+        }
+
+        let (_, certificate) =
+            x509_parser::parse_x509_certificate(end_entity.as_ref()).map_err(|err| {
+                rustls::Error::General(format!("unparseable server certificate: {err}"))
+            })?;
+        let now_secs = now.as_secs() as i64;
+        let validity = certificate.validity();
+        if now_secs < validity.not_before.timestamp() {
+            return Err(rustls::Error::General(format!(
+                "certificate is not valid before {}",
+                validity.not_before
+            )));
+        }
+        if now_secs > validity.not_after.timestamp() {
+            return Err(rustls::Error::General(format!(
+                "certificate expired at {}",
+                validity.not_after
+            )));
+        }
+
+        match &self.expected {
             Some(expected) => Err(rustls::Error::General(format!(
                 "certificate fingerprint mismatch: pinned {expected}, presented {fingerprint}"
             ))),
@@ -749,6 +790,84 @@ mod tests {
         let debug = format!("{credentials:?}");
         assert!(!debug.contains("super-secret"));
         assert!(debug.contains("admin"));
+    }
+
+    #[test]
+    fn tofu_pins_first_certificate_and_rejects_rotation() {
+        use rustls::client::danger::ServerCertVerifier as _;
+
+        let provider = Arc::new(
+            #[allow(deprecated)]
+            rustls::crypto::ring::default_provider(),
+        );
+        let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certificate = generated.cert.der();
+        let fingerprint = certificate_fingerprint(certificate.as_ref());
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let now = rustls::pki_types::UnixTime::now();
+
+        // Empty certificate is rejected outright.
+        let empty = Arc::new(Mutex::new(None));
+        let verifier = TofuCertificate {
+            provider: provider.clone(),
+            expected: None,
+            observed: empty.clone(),
+        };
+        assert!(verifier
+            .verify_server_cert(
+                &rustls::pki_types::CertificateDer::from(Vec::new()),
+                &[],
+                &name,
+                &[],
+                now
+            )
+            .is_err());
+        assert!(empty.lock().unwrap().is_none());
+
+        // First contact: rejected, but the presented fingerprint is recorded.
+        let observed = Arc::new(Mutex::new(None));
+        let verifier = TofuCertificate {
+            provider: provider.clone(),
+            expected: None,
+            observed: observed.clone(),
+        };
+        assert!(verifier
+            .verify_server_cert(certificate, &[], &name, &[], now)
+            .is_err());
+        assert_eq!(
+            observed.lock().unwrap().as_deref(),
+            Some(fingerprint.as_str())
+        );
+
+        // Pinned certificate: accepted.
+        let verifier = TofuCertificate {
+            provider: provider.clone(),
+            expected: Some(fingerprint.clone()),
+            observed: Arc::new(Mutex::new(None)),
+        };
+        assert!(verifier
+            .verify_server_cert(certificate, &[], &name, &[], now)
+            .is_ok());
+
+        // Rotated certificate: rejected even though the pin is well formed.
+        let rotated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .unwrap()
+            .cert
+            .der()
+            .clone();
+        let observed = Arc::new(Mutex::new(None));
+        let verifier = TofuCertificate {
+            provider,
+            expected: Some(fingerprint),
+            observed: observed.clone(),
+        };
+        assert!(verifier
+            .verify_server_cert(&rotated, &[], &name, &[], now)
+            .is_err());
+        assert_eq!(
+            observed.lock().unwrap().as_deref(),
+            Some(certificate_fingerprint(rotated.as_ref()).as_str())
+        );
     }
 
     async fn mock_login(server: &mut DuplexStream) {

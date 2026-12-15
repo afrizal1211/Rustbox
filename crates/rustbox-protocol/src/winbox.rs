@@ -37,6 +37,9 @@ pub enum WinboxError {
     /// Authentication was not started before key derivation.
     #[error("EC-SRP5 handshake is incomplete")]
     Incomplete,
+    /// The server public key was zero or not on the curve.
+    #[error("EC-SRP5 server public key is not a valid curve point")]
+    InvalidServerPoint,
     /// A frame was too short.
     #[error("encrypted M2 frame too short: {0} bytes")]
     FrameTooShort(usize),
@@ -371,7 +374,9 @@ pub struct EcSrp5 {
 impl EcSrp5 {
     /// Start a handshake with a fresh ephemeral key.
     pub fn new(username: &str, password: &str) -> Self {
-        let ephemeral: [u8; 32] = rand::random();
+        let mut ephemeral = [0u8; 32];
+        let mut rng = rand::rngs::OsRng;
+        rng.fill_bytes(&mut ephemeral);
         Self::with_ephemeral(username, password, ephemeral)
     }
 
@@ -413,6 +418,10 @@ impl EcSrp5 {
         let mut salt = [0u8; 16];
         salt.copy_from_slice(&challenge[33..49]);
 
+        if server_x.iter().all(|byte| *byte == 0) {
+            return Err(WinboxError::InvalidServerPoint);
+        }
+
         // i = SHA256(salt || SHA256("user:password"))
         let validator = {
             let mut inner_input = Zeroizing::new(
@@ -429,10 +438,16 @@ impl EcSrp5 {
 
         let (gamma_x, _) = self.curve.gen_public_key(&validator);
         let v = self.curve.redp1(&gamma_x, true);
-        let mut w_b = self
+        let server_point = self
             .curve
             .lift_x(&BigUint::from_bytes_be(&server_x), server_parity);
-        w_b = w_b.add(&v);
+        if server_point.infinity {
+            return Err(WinboxError::InvalidServerPoint);
+        }
+        let w_b = server_point.add(&v);
+        if w_b.infinity {
+            return Err(WinboxError::InvalidServerPoint);
+        }
 
         let mut j_input = Vec::with_capacity(64);
         j_input.extend_from_slice(&self.public_x);
@@ -501,9 +516,9 @@ pub struct StreamKeys {
     /// Server-to-client AES key.
     pub receive_aes: [u8; 16],
     /// Client-to-server HMAC key.
-    pub send_hmac: [u8; 16],
+    pub send_hmac: [u8; 20],
     /// Server-to-client HMAC key.
-    pub receive_hmac: [u8; 16],
+    pub receive_hmac: [u8; 20],
 }
 
 impl std::fmt::Debug for StreamKeys {
@@ -584,13 +599,13 @@ fn gen_stream_keys(server: bool, secret: &[u8]) -> StreamKeys {
     let mut keys = StreamKeys {
         send_aes: [0u8; 16],
         receive_aes: [0u8; 16],
-        send_hmac: [0u8; 16],
-        receive_hmac: [0u8; 16],
+        send_hmac: [0u8; 20],
+        receive_hmac: [0u8; 20],
     };
     keys.send_aes.copy_from_slice(&send[..16]);
-    keys.send_hmac.copy_from_slice(&send[16..32]);
+    keys.send_hmac.copy_from_slice(&send[16..]);
     keys.receive_aes.copy_from_slice(&receive[..16]);
-    keys.receive_hmac.copy_from_slice(&receive[16..32]);
+    keys.receive_hmac.copy_from_slice(&receive[16..]);
     keys
 }
 
@@ -598,8 +613,8 @@ fn gen_stream_keys(server: bool, secret: &[u8]) -> StreamKeys {
 pub struct EncryptedStream {
     send_aes: Zeroizing<[u8; 16]>,
     receive_aes: Zeroizing<[u8; 16]>,
-    send_hmac: Zeroizing<[u8; 16]>,
-    receive_hmac: Zeroizing<[u8; 16]>,
+    send_hmac: Zeroizing<[u8; 20]>,
+    receive_hmac: Zeroizing<[u8; 20]>,
     send_sequence: u32,
     receive_sequence: u32,
 }
@@ -629,12 +644,17 @@ impl EncryptedStream {
 
     /// Encrypt one M2 message. Output is `[len u16 BE][IV][ciphertext]`.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Vec<u8> {
-        let sequence = self.send_sequence;
+        let mut iv = [0u8; 16];
+        let mut rng = rand::rngs::OsRng;
+        rng.fill_bytes(&mut iv);
+        self.encrypt_with_iv(plaintext, iv)
+    }
+
+    fn encrypt_with_iv(&mut self, plaintext: &[u8], iv: [u8; 16]) -> Vec<u8> {
         self.send_sequence = self.send_sequence.wrapping_add(1);
 
         let mut mac =
             HmacSha1::new_from_slice(&*self.send_hmac).expect("HMAC accepts any key length");
-        mac.update(&sequence.to_be_bytes());
         mac.update(plaintext);
         let tag = mac.finalize().into_bytes();
 
@@ -645,8 +665,6 @@ impl EncryptedStream {
         let pad = 0x0F - ((message.len() % 16) as u8);
         message.extend(std::iter::repeat_n(pad, pad as usize + 1));
 
-        let mut iv = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut iv);
         let ciphertext = Aes128CbcEnc::new((&*self.send_aes).into(), (&iv).into())
             .encrypt_padded_vec_mut::<NoPadding>(&message);
 
@@ -705,7 +723,6 @@ impl EncryptedStream {
         let tag = decrypted.split_off(message_len - HMAC_LEN);
         let mut mac =
             HmacSha1::new_from_slice(&*self.receive_hmac).expect("HMAC accepts any key length");
-        mac.update(&sequence.to_be_bytes());
         mac.update(&decrypted);
         mac.verify_slice(&tag).map_err(|_| WinboxError::BadHmac)?;
 
@@ -722,8 +739,8 @@ mod tests {
         StreamKeys {
             send_aes: [seed; 16],
             receive_aes: [seed.wrapping_add(1); 16],
-            send_hmac: [seed.wrapping_add(2); 16],
-            receive_hmac: [seed.wrapping_add(3); 16],
+            send_hmac: [seed.wrapping_add(2); 20],
+            receive_hmac: [seed.wrapping_add(3); 20],
         }
     }
 
@@ -741,6 +758,17 @@ mod tests {
         }
         assert_eq!(sender.send_sequence(), 3);
         assert_eq!(receiver.receive_sequence(), 3);
+    }
+
+    #[test]
+    fn altered_iv_fails_authentication() {
+        let base = keys(5);
+        let peer = base.flipped();
+        let mut sender = EncryptedStream::new(base);
+        let mut receiver = EncryptedStream::new(peer);
+        let mut frame = sender.encrypt(b"iv integrity");
+        frame[2] ^= 0xAA;
+        assert!(receiver.decrypt(&frame).is_err());
     }
 
     #[test]
@@ -805,6 +833,16 @@ mod tests {
     }
 
     #[test]
+    fn zero_server_point_is_rejected_without_panic() {
+        let mut client = EcSrp5::new("admin", "secret");
+        let challenge = [0u8; 49];
+        assert_eq!(
+            client.process_challenge(&challenge).unwrap_err(),
+            WinboxError::InvalidServerPoint
+        );
+    }
+
+    #[test]
     fn short_challenge_is_rejected() {
         let mut client = EcSrp5::new("admin", "secret");
         assert!(matches!(
@@ -817,5 +855,42 @@ mod tests {
     fn stream_keys_require_handshake() {
         let client = EcSrp5::new("admin", "secret");
         assert_eq!(client.stream_keys().unwrap_err(), WinboxError::Incomplete);
+    }
+
+    #[test]
+    fn crypto_matches_reference_vector() {
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+
+        let secret: Vec<u8> = (0..32).collect();
+        let keys = gen_stream_keys(false, &secret);
+        assert_eq!(hex(&keys.send_aes), "82c0a9a1d5475e1a250dd26f4c1e9c87");
+        assert_eq!(hex(&keys.receive_aes), "252a7f278503a65eee25f0f9af1eb19a");
+        assert_eq!(
+            hex(&keys.send_hmac),
+            "d8c885265ddc28b682d7d411eb3e1652f068f961"
+        );
+        assert_eq!(
+            hex(&keys.receive_hmac),
+            "7d7233c450ecdfc628385b793b497e808a415dbc"
+        );
+
+        let mut stream = EncryptedStream::new(keys);
+        let message = [b'M', b'2', 0x07, 0x00, 0xFF, 0x08, 7, 0, 0, 0];
+        let iv: [u8; 16] = (0..16).collect::<Vec<u8>>().try_into().unwrap();
+        let frame = stream.encrypt_with_iv(&message, iv);
+        assert_eq!(
+            hex(&frame),
+            "0020000102030405060708090a0b0c0d0e0fe67475d6f9ac011a5fef8c440cfa0dd43f430c9021d4aee0d5d78b5885acd89b"
+        );
+    }
+
+    #[test]
+    fn generator_lifts_back_to_montgomery_nine() {
+        let curve = WCurve::new();
+        let (x, parity) = curve.to_montgomery(&curve.g);
+        assert_eq!(BigUint::from_bytes_be(&x), BigUint::from(9u32));
+        assert_eq!(parity, 0);
     }
 }

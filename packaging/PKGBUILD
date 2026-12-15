@@ -1,6 +1,6 @@
 # Maintainer: RustBox maintainers <maintainers@rustbox.invalid>
 pkgname=rustbox
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Native Winbox-style MikroTik RouterOS management client"
 arch=('x86_64' 'aarch64')

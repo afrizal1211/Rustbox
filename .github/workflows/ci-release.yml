@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Format, lint, test
@@ -66,6 +69,9 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri https://npcap.com/dist/npcap-sdk-1.13.zip -OutFile npcap-sdk.zip
+          $expected = "dad1f2bf1b02b787be08ca4862f99e39a876c1f274bac4ac0cedc9bbc58f94fd"
+          $actual = (Get-FileHash npcap-sdk.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Npcap SDK checksum mismatch: $actual" }
           Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
           "LIB=C:\npcap-sdk\Lib\x64;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --target ${{ matrix.target }} -p rustbox-ui
@@ -89,3 +95,40 @@ jobs:
           name: rustbox-${{ matrix.name }}
           path: rustbox-${{ matrix.name }}.*
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release notes and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="RELEASE_NOTES_${TAG}.md"
+          TITLE="RustBox ${TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ -f "$NOTES" ]; then
+              gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES"
+            else
+              gh release edit "$TAG" --title "$TITLE" --generate-notes
+            fi
+          else
+            if [ -f "$NOTES" ]; then
+              gh release create "$TAG" --title "$TITLE" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" --title "$TITLE" --generate-notes
+            fi
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
+

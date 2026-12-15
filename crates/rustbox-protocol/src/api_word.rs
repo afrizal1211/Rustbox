@@ -248,6 +248,15 @@ mod tests {
     }
 
     #[test]
+    fn words_are_binary_safe() {
+        let payload = b"=comment=\"; /system reboot] $()\n".to_vec();
+        let encoded = encode_word(&payload);
+        let (decoded, used) = decode_word(&encoded).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(used, encoded.len());
+    }
+
+    #[test]
     fn invalid_prefix_is_an_error() {
         assert_eq!(
             decode_length(&[0xFF, 0, 0, 0, 0]).unwrap_err(),

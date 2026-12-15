@@ -34,6 +34,12 @@ pub enum BackendError {
     /// Command has no M2 handler and no script fallback.
     #[error("unsupported RouterOS command for this backend")]
     UnsupportedCommand,
+    /// mepty terminal did not answer in time.
+    #[error("mepty terminal timed out")]
+    TerminalTimeout,
+    /// mepty output exceeded the safety limit.
+    #[error("mepty terminal output exceeded 4 MiB")]
+    TerminalOutputTooLarge,
 }
 
 /// Reply stream produced by a backend.
@@ -52,6 +58,10 @@ pub trait RouterBackend: Send + Sync {
     async fn execute(&self, words: Vec<Vec<u8>>) -> Result<Box<dyn BackendStream>, BackendError>;
     /// Close the backend.
     async fn close(&self);
+    /// RouterOS generation detected during session init.
+    fn router_version(&self) -> crate::version::RouterVersion {
+        crate::version::RouterVersion::Unknown
+    }
 }
 
 #[async_trait]
@@ -63,6 +73,10 @@ impl RouterBackend for RouterOsSession {
 
     async fn close(&self) {
         RouterOsSession::close(self);
+    }
+
+    fn router_version(&self) -> crate::version::RouterVersion {
+        RouterOsSession::router_version(self)
     }
 }
 
@@ -83,6 +97,7 @@ pub struct M2Transport<S> {
     stream: S,
     buffer: Vec<u8>,
     crypto: std::sync::Mutex<Option<EncryptedStream>>,
+    auth_password: Option<secrecy::SecretString>,
 }
 
 impl M2Transport<TcpStream> {
@@ -101,6 +116,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> M2Transport<S> {
             stream,
             buffer: Vec::new(),
             crypto: std::sync::Mutex::new(None),
+            auth_password: None,
         }
     }
 
@@ -116,16 +132,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> M2Transport<S> {
 
     /// Consume the transport into `(stream, leftover buffer, crypto)` for
     /// handing the connection to [`crate::m2_session::M2Multiplexer`].
-    pub(crate) fn into_parts(self) -> (S, Vec<u8>, Option<EncryptedStream>) {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        S,
+        Vec<u8>,
+        Option<EncryptedStream>,
+        Option<secrecy::SecretString>,
+    ) {
         (
             self.stream,
             self.buffer,
             self.crypto.into_inner().expect("crypto mutex poisoned"),
+            self.auth_password,
         )
     }
 
     /// Run the EC-SRP5 login exchange and install the derived encryption keys.
     pub async fn login(&mut self, username: &str, password: &str) -> Result<(), BackendError> {
+        self.auth_password = Some(secrecy::SecretString::new(
+            password.to_string().into_boxed_str(),
+        ));
         let mut client = EcSrp5::new(username, password);
 
         self.write_auth_chunk(&client.initial_payload()).await?;
@@ -326,8 +353,8 @@ mod tests {
         let base = StreamKeys {
             send_aes: [1; 16],
             receive_aes: [2; 16],
-            send_hmac: [3; 16],
-            receive_hmac: [4; 16],
+            send_hmac: [3; 20],
+            receive_hmac: [4; 20],
         };
         let peer = base.flipped();
         sender.enable_encryption(base);

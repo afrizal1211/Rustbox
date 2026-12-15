@@ -246,10 +246,12 @@ all intermediate buffers in `Zeroizing`. Stream keys come from HKDF-SHA1
 with the two documented direction magic strings.
 
 Encrypted M2 payloads are `[enc_len: u16 BE][IV: 16][AES-128-CBC
-ciphertext]`. The plaintext is `M2 message || HMAC-SHA1(sequence ||
-message)`, padded with `pad+1` bytes of value `pad`. Each direction has a
-monotonic `u32` sequence; reject a mismatch before decrypting and reject
-bad HMACs. Tests must cover round-trip, sequence mismatch, and tampering.
+ciphertext]`. The plaintext is `M2 message || HMAC-SHA1(message)`, padded
+with `pad+1` bytes of value `pad`. The HMAC key is 20 bytes, the IV is
+random per frame, and RouterOS does not put a sequence number on the wire;
+the HMAC covers the plaintext only. `SYS_REQID` is a `u8`; small `SYS_CMD`
+values are `u8`, larger ones `u32`. Reject bad HMACs and keep local
+per-direction counters for diagnostics only.
 
 ### M2 catalog and `as-value` fallback
 
@@ -262,6 +264,26 @@ channels, maps `SYS_STATUS`/`SYS_ERRNO`/`SYS_ERROR_STR` to traps, and sends
 RustBox falls back to the built-in terminal channel (`SYS_TO = [1, 4]`)
 running `:put [<path>/<verb> as-value]` and parsing `;key=value` rows,
 with `\;` escapes and `.id` keys preserved.
+
+### mepty terminal details (verified on RouterOS 7.20.8)
+
+- Open with `SYS_TO = [76]`, `SYS_CMD = 0x0A0065`, wide dimensions
+  (`key_5` columns, `key_6` rows), `key_7 = "vt102"`, embedded
+  `key_11 = M2{key_1=0}`, and `key_1 = password`. The reply carries
+  `SESSION_ID` in namespace `0xFE`.
+- Run commands with `SYS_CMD = 0x0A0067`, `SESSION_ID`, a cumulative
+  `key_3` send counter, and `key_2` raw command bytes. ACK every output
+  chunk with `key_3 = cumulative received bytes` and no `key_2`.
+- Wrap fallback output in sentinels, but **split the sentinel literals in
+  the command text** (`"<<<RB_BE" . "GIN>>>"`) so the echoed command line
+  does not match the sentinel detector.
+- `as-value` arrays are concatenated on one line; a new `.id=` starts a
+  new object. A `print` reply may have no explicit `SYS_STATUS`, so idle
+  completion is used for non-streaming requests while streaming verbs stay
+  open until cancelled.
+- The mproxy file handler `[2, 2]` with `SYS_CMD = 3` and `key_1 = <name>.jg`
+  returned M2 status `0xFE0006` on RouterOS 7.20.8, so `.jg` catalog
+  population is not wired; mepty is the working fallback.
 
 ### RoMON mesh
 
@@ -311,6 +333,35 @@ the lab with `CHR_IMG=... ./scripts/chr-lab.sh`, then run
 `cargo test --workspace -- --ignored`. Endpoints default to
 `127.0.0.1:18728` (API) and `127.0.0.1:18291` (Winbox); override with
 `CHR_API`, `CHR_WINBOX`, `CHR_USER`, `CHR_PASS`.
+
+### Live-wire findings
+
+- API boolean flags can arrive as an empty value (`=dynamic=`), which
+  means true. Parsers accept `""`, `"true"`, and `"yes"`.
+- `/export` returns no rows over the API. Export to a file and read
+  `/file/print` `contents` instead, then remove the file.
+- Winbox EC-SRP5 authentication completes against CHR. M2 `print`
+  commands work through a direct handler or the mepty terminal fallback
+  (`SYS_TO = [76]`, login `0x0A0065`, data/ACK `0x0A0067`).
+- CHR interface names are driver-dependent; detect the transit NIC by
+  the management address instead of hardcoding `ether2`.
+
+## v0.2.0 architecture rules
+
+- **Version first.** `RouterVersion::detect` reads the `/system/resource/print`
+  `version` field and is exposed through `RouterBackend::router_version`.
+  Every routing, BGP, OSPF, CapsMAN and WiFi path is selected from it; never
+  hardcode a v7-only path.
+- **Routing models** live in `rustbox-protocol::routing` (unified RIB, BGP
+  sessions, OSPF instance/area/neighbor) and **CapsMAN** in
+  `rustbox-protocol::capsman` (WiFi v7 with legacy wireless fallback).
+  Parsers accept both generations' field spellings.
+- **Config Diff** uses `rustbox-protocol::config_diff`: normalize the export
+  (drop timestamp/model comments, unfold `\` continuations, track `/menu`
+  sections), LCS diff, then generate a patch. Snapshots are gzip-compressed
+  TOML stored by `rustbox-storage::SnapshotStore` and pruned newest-first.
+- **Patch application** goes through the batch runner; Safe Mode must be
+  taken before the patch when the user selects it.
 
 ## Security and lifecycle hardening
 

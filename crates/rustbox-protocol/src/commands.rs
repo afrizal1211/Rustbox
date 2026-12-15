@@ -717,7 +717,10 @@ fn get_str(attributes: &RosAttributes, key: &str) -> String {
 }
 
 fn parse_bool(value: Option<&String>) -> bool {
-    matches!(value.map(String::as_str), Some("true") | Some("yes"))
+    matches!(
+        value.map(String::as_str),
+        Some("") | Some("true") | Some("yes")
+    )
 }
 
 #[cfg(test)]
@@ -849,6 +852,14 @@ mod tests {
         ]));
         assert_eq!(peer.interface, "wg0");
         assert_eq!(peer.allowed_address, "10.10.0.2/32");
+    }
+
+    #[test]
+    fn empty_boolean_attribute_means_true() {
+        let row = ArpRow::from_attributes(&attrs(&[("dynamic", ""), ("complete", "yes")]));
+        assert_eq!(row.flags(), "DC");
+        let lease = DhcpLease::from_attributes(&attrs(&[("dynamic", "")]));
+        assert_eq!(lease.flag(), "D");
     }
 
     #[test]

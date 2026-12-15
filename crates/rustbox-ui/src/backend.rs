@@ -8,6 +8,9 @@ use std::{sync::Arc, time::Duration};
 use rustbox_discovery::{parse_gateway_romon_rows, RomonAgent};
 use rustbox_protocol::{
     backoff::{ReconnectPolicy, SessionState},
+    capsman::{
+        capsman_paths, CapsmanProvisioning, CapsmanRadio, CapsmanRegistration, CapsmanStatus,
+    },
     commands::{
         ArpRow, BridgePortRow, BridgeRow, DhcpLease, DnsStaticRow, FileRow, FirewallChain,
         FirewallRule, Ipv6AddressRow, Ipv6NeighborRow, Ipv6RouteRow, PackageRow, RouterboardInfo,
@@ -16,9 +19,14 @@ use rustbox_protocol::{
     diagnostics::{PingRow, QueueRow, TorchRow, TracerouteRow},
     m2::M2Catalog,
     m2_session::JgCatalog,
+    routing::{
+        bgp_connection_path, bgp_session_path, ospf_paths, routes_path, BgpSession, OspfArea,
+        OspfInstance, OspfNeighbor, UnifiedRoute,
+    },
     session::{ApiReply, Credentials, RouterOsSession, SessionError, TlsPolicy},
     transport::M2Transport,
     transport::RouterBackend,
+    version::RouterVersion,
 };
 use rustbox_storage::CatalogCache;
 use tokio::{
@@ -69,6 +77,10 @@ pub enum RefreshKind {
     Ipv6,
     /// WiFi/wireless interfaces and registration table.
     Wifi,
+    /// Routing RIB, BGP sessions and OSPF tables.
+    Routing,
+    /// CapsMAN controller tables.
+    Capsman,
 }
 
 /// Messages from tokio tasks to the egui thread.
@@ -182,6 +194,41 @@ pub enum UiEvent {
         /// Which API generation answered (`wifi` or `wireless`).
         generation: String,
     },
+    /// Routing tables.
+    Routing {
+        /// Unified RIB.
+        routes: Vec<UnifiedRoute>,
+        /// BGP sessions.
+        bgp: Vec<BgpSession>,
+        /// OSPF instances.
+        ospf_instances: Vec<OspfInstance>,
+        /// OSPF areas.
+        ospf_areas: Vec<OspfArea>,
+        /// OSPF neighbors.
+        ospf_neighbors: Vec<OspfNeighbor>,
+        /// Detected RouterOS generation.
+        version: RouterVersion,
+    },
+    /// CapsMAN tables.
+    Capsman {
+        /// Controller status.
+        status: CapsmanStatus,
+        /// Managed radios.
+        radios: Vec<CapsmanRadio>,
+        /// Connected clients.
+        registrations: Vec<CapsmanRegistration>,
+        /// Provisioning rules.
+        provisioning: Vec<CapsmanProvisioning>,
+        /// API generation (`wifi` or `wireless`).
+        generation: String,
+    },
+    /// `/export terse` output for the Config Diff window (0 left, 1 right).
+    ConfigExport {
+        /// Which side requested it.
+        side: u8,
+        /// Export text.
+        text: String,
+    },
 }
 
 /// Commands accepted by the session supervisor.
@@ -244,6 +291,24 @@ pub fn spawn_supervisor(
                 Ok(session) => {
                     let session = Arc::new(session);
                     let backend: Arc<dyn RouterBackend> = session.clone();
+                    if let Ok(Ok(records)) = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        query(
+                            &backend,
+                            vec![
+                                b"/system/resource/print".to_vec(),
+                                b"=.proplist=version".to_vec(),
+                            ],
+                        ),
+                    )
+                    .await
+                    {
+                        if let Some(version) =
+                            records.first().and_then(|record| record.get("version"))
+                        {
+                            session.set_router_version(RouterVersion::detect(version));
+                        }
+                    }
                     let _ = policy.on_connected();
                     let _ = events.send(UiEvent::SessionState(SessionState::Connected));
                     let _ = events.send(UiEvent::Connected { session: backend });
@@ -847,9 +912,8 @@ pub fn export_config(
     events: UnboundedSender<UiEvent>,
 ) {
     runtime.spawn(async move {
-        match query(&session, rustbox_protocol::commands::export_words()).await {
-            Ok(records) => {
-                let text = rustbox_protocol::commands::export_text(&records);
+        match export_via_file(&session).await {
+            Ok(text) => {
                 let _ = events.send(UiEvent::Exported(text));
             }
             Err(err) => {
@@ -857,6 +921,65 @@ pub fn export_config(
             }
         }
     });
+}
+
+/// RouterOS API `/export` returns no rows; export to a file and read
+/// `/file/print` contents instead, then remove the temporary file.
+pub async fn export_via_file(session: &Arc<dyn RouterBackend>) -> Result<String, String> {
+    let stem = format!("rustbox-export-{}", std::process::id());
+    let file_name = format!("{stem}.rsc");
+
+    // Idempotent: drop a leftover file from an interrupted run.
+    let files = query(
+        session,
+        vec![b"/file/print".to_vec(), b"=.proplist=.id,name".to_vec()],
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+    for row in files {
+        if row.get("name").map(String::as_str) == Some(file_name.as_str()) {
+            if let Some(id) = row.get(".id") {
+                let _ = query(
+                    session,
+                    vec![b"/file/remove".to_vec(), format!("=.id={id}").into_bytes()],
+                )
+                .await;
+            }
+        }
+    }
+
+    query(
+        session,
+        vec![b"/export".to_vec(), format!("=file={stem}").into_bytes()],
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let files = query(
+        session,
+        vec![
+            b"/file/print".to_vec(),
+            b"=.proplist=.id,name,contents".to_vec(),
+        ],
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let Some(file) = files
+        .iter()
+        .find(|row| row.get("name").map(String::as_str) == Some(file_name.as_str()))
+    else {
+        return Err(format!("export file {file_name} not found"));
+    };
+    let contents = file.get("contents").cloned().unwrap_or_default();
+    if let Some(id) = file.get(".id") {
+        let _ = query(
+            session,
+            vec![b"/file/remove".to_vec(), format!("=.id={id}").into_bytes()],
+        )
+        .await;
+    }
+    Ok(contents)
 }
 
 /// Reload IPv6 addresses, routes, and neighbors.
@@ -1495,10 +1618,192 @@ pub fn connect_winbox(
         let jg_catalog = Arc::new(std::sync::Mutex::new(catalog));
         let multiplexer = transport.into_multiplexer(m2_catalog, jg_catalog);
         let trace = multiplexer.trace_handle();
+        let version_handle = multiplexer.version_handle();
+        let backend: Arc<dyn RouterBackend> = Arc::new(multiplexer);
+        if let Ok(Ok(records)) = tokio::time::timeout(
+            Duration::from_secs(5),
+            query(
+                &backend,
+                vec![
+                    b"/system/resource/print".to_vec(),
+                    b"=.proplist=version".to_vec(),
+                ],
+            ),
+        )
+        .await
+        {
+            if let Some(version) = records.first().and_then(|record| record.get("version")) {
+                *version_handle.lock().expect("version mutex poisoned") =
+                    RouterVersion::detect(version);
+            }
+        }
         let _ = events.send(UiEvent::M2TraceHandle(trace));
-        let _ = events.send(UiEvent::Connected {
-            session: Arc::new(multiplexer),
+        let _ = events.send(UiEvent::Connected { session: backend });
+    });
+}
+
+/// Reload routing RIB, BGP sessions, and OSPF tables.
+pub fn refresh_routing(
+    runtime: &Handle,
+    session: Arc<dyn RouterBackend>,
+    events: UnboundedSender<UiEvent>,
+) {
+    runtime.spawn(async move {
+        let version = session.router_version();
+        let routes = query(
+            &session,
+            vec![
+                format!("{}/print", routes_path(version)).into_bytes(),
+                b"=.proplist=.id,dst-address,gateway,distance,routing-table,bgp-as-path,active,bgp,ospf,static,connected,ecmp"
+                    .to_vec(),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+
+        let mut bgp_records = query(
+            &session,
+            vec![
+                format!("{}/print", bgp_session_path(version)).into_bytes(),
+                b"=.proplist=.id,name,remote-address,address,remote-as,as,state,uptime,prefix-count,received-prefix-count"
+                    .to_vec(),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        if bgp_connection_path(version) != bgp_session_path(version) {
+            bgp_records.extend(
+                query(
+                    &session,
+                    vec![
+                        format!("{}/print", bgp_connection_path(version)).into_bytes(),
+                        b"=.proplist=.id,name,remote-address,remote-as,state,uptime"
+                            .to_vec(),
+                    ],
+                )
+                .await
+                .unwrap_or_default(),
+            );
+        }
+
+        let paths = ospf_paths(version);
+        let ospf_instances = query(
+            &session,
+            vec![
+                format!("{}/print", paths.instance).into_bytes(),
+                b"=.proplist=.id,name,router-id,version".to_vec(),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        let ospf_areas = query(
+            &session,
+            vec![
+                format!("{}/print", paths.area).into_bytes(),
+                b"=.proplist=.id,name,area-id,instance".to_vec(),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        let ospf_neighbors = query(
+            &session,
+            vec![
+                format!("{}/print", paths.neighbor).into_bytes(),
+                b"=.proplist=.id,address,router-id,state,priority,dead-time,interface"
+                    .to_vec(),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+
+        let _ = events.send(UiEvent::Routing {
+            routes: routes.iter().map(UnifiedRoute::from_attributes).collect(),
+            bgp: bgp_records.iter().map(BgpSession::from_attributes).collect(),
+            ospf_instances: ospf_instances.iter().map(OspfInstance::from_attributes).collect(),
+            ospf_areas: ospf_areas.iter().map(OspfArea::from_attributes).collect(),
+            ospf_neighbors: ospf_neighbors
+                .iter()
+                .map(OspfNeighbor::from_attributes)
+                .collect(),
+            version,
         });
+    });
+}
+
+/// Reload CapsMAN controller, radios, clients, and provisioning.
+pub fn refresh_capsman(
+    runtime: &Handle,
+    session: Arc<dyn RouterBackend>,
+    events: UnboundedSender<UiEvent>,
+) {
+    runtime.spawn(async move {
+        let version = session.router_version();
+        let wifi_probe = query(&session, vec![b"/interface/wifi/capsman/print".to_vec()]).await;
+
+        let (manager_rows, paths, generation) = match wifi_probe {
+            Ok(rows) => (rows, capsman_paths(version, true), "wifi"),
+            Err(_) => (
+                query(&session, vec![b"/caps-man/manager/print".to_vec()])
+                    .await
+                    .unwrap_or_default(),
+                capsman_paths(version, false),
+                "wireless",
+            ),
+        };
+        let radios = query(
+            &session,
+            vec![format!("{}/print", paths.radios).into_bytes()],
+        )
+        .await
+        .unwrap_or_default();
+        let registrations = query(
+            &session,
+            vec![format!("{}/print", paths.registrations).into_bytes()],
+        )
+        .await
+        .unwrap_or_default();
+        let provisioning = query(
+            &session,
+            vec![format!("{}/print", paths.provisioning).into_bytes()],
+        )
+        .await
+        .unwrap_or_default();
+
+        let manager = manager_rows.first().cloned().unwrap_or_default();
+        let status = CapsmanStatus::from_manager(&manager, radios.len(), registrations.len());
+
+        let _ = events.send(UiEvent::Capsman {
+            status,
+            radios: radios.iter().map(CapsmanRadio::from_attributes).collect(),
+            registrations: registrations
+                .iter()
+                .map(CapsmanRegistration::from_attributes)
+                .collect(),
+            provisioning: provisioning
+                .iter()
+                .map(CapsmanProvisioning::from_attributes)
+                .collect(),
+            generation: generation.to_string(),
+        });
+    });
+}
+
+/// Fetch `/export terse` for one Config Diff side.
+pub fn export_for_diff(
+    runtime: &Handle,
+    session: Arc<dyn RouterBackend>,
+    side: u8,
+    events: UnboundedSender<UiEvent>,
+) {
+    runtime.spawn(async move {
+        match export_via_file(&session).await {
+            Ok(text) => {
+                let _ = events.send(UiEvent::ConfigExport { side, text });
+            }
+            Err(err) => {
+                let _ = events.send(UiEvent::Toast(format!("export failed: {err}")));
+            }
+        }
     });
 }
 

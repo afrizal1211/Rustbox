@@ -12,6 +12,10 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod snapshots;
+
+pub use snapshots::{RscSnapshot, SnapshotMeta, SnapshotStore};
+
 /// Default keychain service name.
 pub const KEYCHAIN_SERVICE: &str = "dev.rustbox.credentials";
 
@@ -51,6 +55,23 @@ pub enum StorageError {
     /// The OS keychain failed.
     #[error("keychain error: {0}")]
     Keychain(#[from] keyring::Error),
+    /// Snapshot file I/O failed.
+    #[error("snapshot I/O error at {path}: {source}")]
+    SnapshotIo {
+        /// Snapshot path.
+        path: PathBuf,
+        /// Underlying error.
+        #[source]
+        source: io::Error,
+    },
+    /// Snapshot contents were malformed.
+    #[error("snapshot format error at {path}: {message}")]
+    SnapshotFormat {
+        /// Snapshot path.
+        path: PathBuf,
+        /// Parser message.
+        message: String,
+    },
 }
 
 /// One managed router. Deliberately has no password field.

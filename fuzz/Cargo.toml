@@ -1,0 +1,40 @@
+[package]
+name = "rustbox-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rustbox-protocol = { path = "../crates/rustbox-protocol" }
+rustbox-discovery = { path = "../crates/rustbox-discovery" }
+
+[[bin]]
+name = "fuzz_m2_frame"
+path = "fuzz_targets/fuzz_m2_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_as_value"
+path = "fuzz_targets/fuzz_as_value.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_mndp"
+path = "fuzz_targets/fuzz_mndp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_romon"
+path = "fuzz_targets/fuzz_romon.rs"
+test = false
+doc = false

@@ -23,6 +23,9 @@ pub const TAG_ENCRYPTED: u8 = 0x06;
 /// Continuation chunk tag.
 pub const TAG_CONTINUATION: u8 = 0xFF;
 
+/// Maximum elements decoded from one M2 array.
+pub const MAX_ARRAY_ELEMENTS: usize = 4096;
+
 /// M2 namespace byte.
 pub const NS_SYSTEM: u8 = 0xFF;
 /// Session namespace.
@@ -143,6 +146,9 @@ pub enum M2Error {
     /// Chunk tag was not a recognized first tag.
     #[error("unexpected M2 chunk tag 0x{0:02x}")]
     BadChunkTag(u8),
+    /// Array element count exceeds the decoder limit.
+    #[error("M2 array count {0} exceeds limit")]
+    ArrayTooLarge(usize),
 }
 
 impl M2Message {
@@ -347,6 +353,9 @@ impl M2Value {
             0x88 => {
                 let count_bytes = read_exact(data, 2, 0)?;
                 let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
                 let mut values = Vec::with_capacity(count);
                 let mut offset = 2;
                 for _ in 0..count {
@@ -359,6 +368,9 @@ impl M2Value {
             0xA0 => {
                 let count_bytes = read_exact(data, 2, 0)?;
                 let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
                 let mut values = Vec::with_capacity(count);
                 let mut offset = 2;
                 for _ in 0..count {
@@ -378,6 +390,9 @@ impl M2Value {
             0xA8 => {
                 let count_bytes = read_exact(data, 2, 0)?;
                 let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
                 let mut values = Vec::with_capacity(count);
                 let mut offset = 2;
                 for _ in 0..count {
@@ -575,6 +590,18 @@ mod tests {
             M2Message::decode(&encoded).unwrap_err(),
             M2Error::Truncated { .. }
         ));
+    }
+
+    #[test]
+    fn hostile_array_counts_error_without_panic() {
+        // u32_array and str_array declare 65535 elements but carry none.
+        assert!(M2Message::decode(&[b'M', b'2', 0x01, 0x00, 0x00, 0x88, 0xFF, 0xFF]).is_err());
+        assert!(M2Message::decode(&[b'M', b'2', 0x01, 0x00, 0x00, 0xA0, 0xFF, 0xFF]).is_err());
+        // Message array with an element length past the buffer.
+        assert!(
+            M2Message::decode(&[b'M', b'2', 0x01, 0x00, 0x00, 0xA8, 0x01, 0x00, 0xFF, 0x7F])
+                .is_err()
+        );
     }
 
     #[test]
@@ -867,8 +894,15 @@ impl M2Plan {
             .push(M2Key::SYS_TO, M2Value::U32Array(self.handler.to.clone()))
             .push(M2Key::SYS_FROM, M2Value::U32Array(source.to_vec()))
             .push(M2Key::SYS_REQUEST, M2Value::Bool(true))
-            .push(M2Key::SYS_REQID, M2Value::U32(request_id))
-            .push(M2Key::SYS_CMD, M2Value::U32(self.handler.command));
+            .push(M2Key::SYS_REQID, M2Value::U8(request_id as u8))
+            .push(
+                M2Key::SYS_CMD,
+                if self.handler.command <= u8::MAX as u32 {
+                    M2Value::U8(self.handler.command as u8)
+                } else {
+                    M2Value::U32(self.handler.command)
+                },
+            );
         for (field_id, value) in &self.attributes {
             message.push(
                 M2Key::new(NS_USER, *field_id as u16),
@@ -956,11 +990,6 @@ impl M2Catalog {
             "/system/resource",
             M2Verb::Print,
             M2HandlerSpec::new(vec![13, 4], 7),
-        );
-        catalog.insert(
-            "/system/identity",
-            M2Verb::Print,
-            M2HandlerSpec::new(vec![24, 1], 7),
         );
         catalog
     }

@@ -149,6 +149,38 @@ impl RomonPacket {
     }
 }
 
+/// Parsed RoMON Ethernet frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedRomonFrame {
+    /// Ethernet source.
+    pub source: MacAddr,
+    /// Ethernet destination.
+    pub destination: MacAddr,
+    /// RoMON version/command header.
+    pub packet: RomonPacket,
+    /// Multi-hop source route, when the payload is a mesh frame.
+    pub multi_hop: Option<crate::romon_mesh::MultiHopRomonFrame>,
+}
+
+/// Parse an Ethernet frame carrying RoMON (`0x88BF`).
+///
+/// Returns `None` for non-RoMON EtherTypes, truncated Ethernet headers, or
+/// malformed RoMON payloads. Never panics on arbitrary input.
+pub fn parse_romon_frame(frame: &[u8]) -> Option<ParsedRomonFrame> {
+    let parsed = crate::l2::parse_ethernet_frame(frame).ok()?;
+    if parsed.ethertype != ROMON_ETHERTYPE {
+        return None;
+    }
+    let packet = RomonPacket::parse(&parsed.payload).ok()?;
+    let multi_hop = crate::romon_mesh::MultiHopRomonFrame::decode(&parsed.payload).ok();
+    Some(ParsedRomonFrame {
+        source: parsed.source,
+        destination: parsed.destination,
+        packet,
+        multi_hop,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +236,19 @@ mod tests {
         assert_eq!(id.0, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
         assert_eq!(id.to_string(), "aa:bb:cc:dd:ee:ff");
         assert!("nope".parse::<RomonId>().is_err());
+    }
+
+    #[test]
+    fn parse_romon_frame_round_trip() {
+        let source = MacAddr::new(0x02, 0, 0, 0, 0, 1);
+        let packet = RomonPacket::new(1, vec![1, 2, 3]);
+        let ethernet = packet.to_ethernet_frame(source);
+        let parsed = parse_romon_frame(&ethernet).unwrap();
+        assert_eq!(parsed.source, source);
+        assert_eq!(parsed.destination, romon_multicast_mac());
+        assert_eq!(parsed.packet, packet);
+        assert!(parsed.multi_hop.is_none());
+        assert!(parse_romon_frame(&[0u8; 5]).is_none());
     }
 
     #[test]

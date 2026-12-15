@@ -26,16 +26,23 @@ use rustbox_discovery::{
 };
 use rustbox_protocol::{
     backoff::SessionState,
+    capsman::{CapsmanProvisioning, CapsmanRadio, CapsmanRegistration, CapsmanStatus},
     commands::{
         ArpRow, BridgePortRow, BridgeRow, DhcpLease, DnsStaticRow, FileRow, FirewallChain,
         FirewallRule, Ipv6AddressRow, Ipv6NeighborRow, Ipv6RouteRow, PackageRow, RouterboardInfo,
         WifiInterfaceRow, WifiRegistrationRow, WireGuardInterface, WireGuardPeer,
     },
+    config_diff::{diff_rsc, generate_patch, normalize_rsc_export, DiffKind, RscDiff},
     diagnostics::{PingRow, QueueRow, TorchRow, TracerouteRow},
     m2_session::M2TraceHandle,
+    routing::{BgpSession, OspfArea, OspfInstance, OspfNeighbor, UnifiedRoute},
     transport::RouterBackend,
+    version::RouterVersion,
 };
-use rustbox_storage::{AppConfig, ConfigStore, RouterProfile, SecretStore, WindowGeometry};
+use rustbox_storage::{
+    AppConfig, ConfigStore, RouterProfile, RscSnapshot, SecretStore, SnapshotMeta, SnapshotStore,
+    WindowGeometry,
+};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
@@ -95,6 +102,9 @@ struct Windows {
     ipv6: bool,
     wifi: bool,
     batch: bool,
+    routing: bool,
+    capsman: bool,
+    config_diff: bool,
 }
 
 impl Windows {
@@ -119,6 +129,9 @@ impl Windows {
             ("IPv6", false),
             ("WiFi / Wireless", false),
             ("Batch Script", false),
+            ("Routing", false),
+            ("CapsMAN", false),
+            ("Config Diff", false),
         ]
     }
 
@@ -142,6 +155,9 @@ impl Windows {
             ("IPv6", self.ipv6),
             ("WiFi / Wireless", self.wifi),
             ("Batch Script", self.batch),
+            ("Routing", self.routing),
+            ("CapsMAN", self.capsman),
+            ("Config Diff", self.config_diff),
         ]
     }
 
@@ -165,6 +181,9 @@ impl Windows {
             "IPv6" => self.ipv6 = true,
             "WiFi / Wireless" => self.wifi = true,
             "Batch Script" => self.batch = true,
+            "Routing" => self.routing = true,
+            "CapsMAN" => self.capsman = true,
+            "Config Diff" => self.config_diff = true,
             _ => {}
         }
     }
@@ -190,6 +209,9 @@ impl Windows {
             _ if *id == egui::Id::unique("rustbox-window-ipv6") => self.ipv6 = false,
             _ if *id == egui::Id::unique("rustbox-window-wifi") => self.wifi = false,
             _ if *id == egui::Id::unique("rustbox-window-batch") => self.batch = false,
+            _ if *id == egui::Id::unique("rustbox-window-routing") => self.routing = false,
+            _ if *id == egui::Id::unique("rustbox-window-capsman") => self.capsman = false,
+            _ if *id == egui::Id::unique("rustbox-window-config-diff") => self.config_diff = false,
             _ => {}
         }
     }
@@ -493,6 +515,67 @@ struct BatchState {
     outstanding: usize,
 }
 
+#[derive(Default)]
+struct RoutingState {
+    routes: Vec<UnifiedRoute>,
+    bgp: Vec<BgpSession>,
+    ospf_instances: Vec<OspfInstance>,
+    ospf_areas: Vec<OspfArea>,
+    ospf_neighbors: Vec<OspfNeighbor>,
+    tab: usize,
+    filter_bgp: bool,
+    filter_ospf: bool,
+    filter_static: bool,
+    search: String,
+    selected_bgp: Option<String>,
+    version: RouterVersion,
+}
+
+#[derive(Default)]
+struct CapsmanState {
+    status: CapsmanStatus,
+    radios: Vec<CapsmanRadio>,
+    registrations: Vec<CapsmanRegistration>,
+    provisioning: Vec<CapsmanProvisioning>,
+    generation: String,
+    tab: usize,
+    selected_radio: Option<String>,
+    selected_client: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Default)]
+enum DiffSource {
+    #[default]
+    Live,
+    Tab(u64),
+    Snapshot(u64),
+}
+
+impl DiffSource {
+    fn label(&self) -> String {
+        match self {
+            DiffSource::Live => String::from("Live Router"),
+            DiffSource::Tab(id) => format!("Tab #{id}"),
+            DiffSource::Snapshot(timestamp) => format!("Snapshot {timestamp}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ConfigDiffState {
+    left_source: DiffSource,
+    right_source: DiffSource,
+    left_text: String,
+    right_text: String,
+    diff: Vec<RscDiff>,
+    unified: bool,
+    patch: String,
+    apply_open: bool,
+    apply_safe_mode: bool,
+    risk_ack: bool,
+    snapshots: Vec<SnapshotMeta>,
+}
+
 #[derive(Debug, Default)]
 struct RouteForm {
     open: bool,
@@ -659,6 +742,9 @@ struct RustBoxApp {
     batch: BatchState,
     batch_tx: UnboundedSender<BatchEvent>,
     batch_rx: UnboundedReceiver<BatchEvent>,
+    routing: RoutingState,
+    capsman: CapsmanState,
+    config_diff: ConfigDiffState,
 }
 
 impl RustBoxApp {
@@ -821,6 +907,12 @@ impl RustBoxApp {
             batch: BatchState::default(),
             batch_tx,
             batch_rx,
+            routing: RoutingState::default(),
+            capsman: CapsmanState::default(),
+            config_diff: ConfigDiffState {
+                apply_safe_mode: true,
+                ..ConfigDiffState::default()
+            },
             l2_mode: false,
             l2_mac: None,
             l2_interface: None,
@@ -1440,6 +1532,42 @@ impl RustBoxApp {
                     self.wifi.clients = registrations;
                     self.wifi.generation = generation;
                 }
+                UiEvent::Routing {
+                    routes,
+                    bgp,
+                    ospf_instances,
+                    ospf_areas,
+                    ospf_neighbors,
+                    version,
+                } => {
+                    self.routing.routes = routes;
+                    self.routing.bgp = bgp;
+                    self.routing.ospf_instances = ospf_instances;
+                    self.routing.ospf_areas = ospf_areas;
+                    self.routing.ospf_neighbors = ospf_neighbors;
+                    self.routing.version = version;
+                }
+                UiEvent::Capsman {
+                    status,
+                    radios,
+                    registrations,
+                    provisioning,
+                    generation,
+                } => {
+                    self.capsman.status = status;
+                    self.capsman.radios = radios;
+                    self.capsman.registrations = registrations;
+                    self.capsman.provisioning = provisioning;
+                    self.capsman.generation = generation;
+                }
+                UiEvent::ConfigExport { side, text } => {
+                    if side == 0 {
+                        self.config_diff.left_text = text;
+                    } else {
+                        self.config_diff.right_text = text;
+                    }
+                    self.recompute_config_diff();
+                }
                 UiEvent::TerminalReady(transport) => {
                     self.terminal.transport = Some(transport);
                     self.terminal.connected = true;
@@ -1756,6 +1884,8 @@ impl RustBoxApp {
             RefreshKind::Backup => backend::refresh_backup(handle, session.clone(), events),
             RefreshKind::Ipv6 => backend::refresh_ipv6(handle, session.clone(), events),
             RefreshKind::Wifi => backend::refresh_wifi(handle, session.clone(), events),
+            RefreshKind::Routing => backend::refresh_routing(handle, session.clone(), events),
+            RefreshKind::Capsman => backend::refresh_capsman(handle, session.clone(), events),
         }
     }
 
@@ -1997,6 +2127,15 @@ impl RustBoxApp {
         if self.windows.wifi {
             self.refresh(RefreshKind::Wifi);
         }
+        if self.windows.routing {
+            self.refresh(RefreshKind::Routing);
+        }
+        if self.windows.capsman {
+            self.refresh(RefreshKind::Capsman);
+        }
+        if self.windows.config_diff {
+            self.load_config_diff_snapshots();
+        }
     }
 
     /// Stored (or fallback) position for a window.
@@ -2072,6 +2211,79 @@ impl RustBoxApp {
         match std::fs::write(&path, text.as_bytes()) {
             Ok(()) => self.status = format!("Export saved to {}", path.display()),
             Err(err) => self.status = format!("Export save failed: {err}"),
+        }
+    }
+
+    fn load_config_diff_snapshots(&mut self) {
+        if self.connected_host.is_empty() {
+            self.config_diff.snapshots.clear();
+            return;
+        }
+        match SnapshotStore::default_location().list(&self.connected_host) {
+            Ok(snapshots) => self.config_diff.snapshots = snapshots,
+            Err(err) => self.status = format!("Snapshot list failed: {err}"),
+        }
+    }
+
+    fn recompute_config_diff(&mut self) {
+        let left = normalize_rsc_export(&self.config_diff.left_text);
+        let right = normalize_rsc_export(&self.config_diff.right_text);
+        self.config_diff.diff = diff_rsc(&left, &right);
+        self.config_diff.patch = generate_patch(&self.config_diff.diff);
+        self.config_diff.risk_ack = false;
+    }
+
+    fn fetch_diff_side(&mut self, side: u8, source: DiffSource) {
+        match source {
+            DiffSource::Live => {
+                if let Some(session) = &self.session {
+                    backend::export_for_diff(
+                        self.runtime.handle(),
+                        session.clone(),
+                        side,
+                        self.ui_tx.clone(),
+                    );
+                }
+            }
+            DiffSource::Tab(id) => {
+                let session = if let Some(index) = self.active_tab {
+                    if self.tabs[index].id == id {
+                        self.session.clone()
+                    } else {
+                        self.tabs
+                            .iter()
+                            .find(|tab| tab.id == id)
+                            .and_then(|tab| tab.session.clone())
+                    }
+                } else {
+                    self.tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .and_then(|tab| tab.session.clone())
+                };
+                match session {
+                    Some(session) => backend::export_for_diff(
+                        self.runtime.handle(),
+                        session,
+                        side,
+                        self.ui_tx.clone(),
+                    ),
+                    None => self.status = String::from("Selected tab has no live session"),
+                }
+            }
+            DiffSource::Snapshot(timestamp) => {
+                match SnapshotStore::default_location().load(&self.connected_host, timestamp) {
+                    Ok(snapshot) => {
+                        if side == 0 {
+                            self.config_diff.left_text = snapshot.rsc;
+                        } else {
+                            self.config_diff.right_text = snapshot.rsc;
+                        }
+                        self.recompute_config_diff();
+                    }
+                    Err(err) => self.status = format!("Snapshot load failed: {err}"),
+                }
+            }
         }
     }
 
@@ -2980,6 +3192,24 @@ impl RustBoxApp {
                 }
 
                 ui.separator();
+                ui.label("Routing");
+                if ui
+                    .selectable_label(self.windows.routing, "BGP / OSPF / RIB")
+                    .clicked()
+                {
+                    self.windows.routing = true;
+                    self.refresh(RefreshKind::Routing);
+                }
+                ui.label("Wireless");
+                if ui
+                    .selectable_label(self.windows.capsman, "CapsMAN")
+                    .clicked()
+                {
+                    self.windows.capsman = true;
+                    self.refresh(RefreshKind::Capsman);
+                }
+
+                ui.separator();
                 ui.label("Tools");
                 if ui.selectable_label(self.windows.torch, "Torch").clicked() {
                     self.windows.torch = true;
@@ -3031,6 +3261,13 @@ impl RustBoxApp {
                     .clicked()
                 {
                     self.windows.batch = true;
+                }
+                if ui
+                    .selectable_label(self.windows.config_diff, "Config Diff")
+                    .clicked()
+                {
+                    self.windows.config_diff = true;
+                    self.load_config_diff_snapshots();
                 }
 
                 ui.separator();
@@ -3240,6 +3477,27 @@ impl RustBoxApp {
             self.push_focus(egui::Id::unique("rustbox-window-backup"));
         }
 
+        let mut open = self.windows.routing;
+        self.routing_window(ctx, &mut open);
+        self.windows.routing = open;
+        if self.windows.routing {
+            self.push_focus(egui::Id::unique("rustbox-window-routing"));
+        }
+
+        let mut open = self.windows.capsman;
+        self.capsman_window(ctx, &mut open);
+        self.windows.capsman = open;
+        if self.windows.capsman {
+            self.push_focus(egui::Id::unique("rustbox-window-capsman"));
+        }
+
+        let mut open = self.windows.config_diff;
+        self.config_diff_window(ctx, &mut open);
+        self.windows.config_diff = open;
+        if self.windows.config_diff {
+            self.push_focus(egui::Id::unique("rustbox-window-config-diff"));
+        }
+
         let mut open = self.windows.ipv6;
         self.ipv6_window(ctx, &mut open);
         self.windows.ipv6 = open;
@@ -3378,6 +3636,9 @@ impl RustBoxApp {
             "Backup & Updates" => self.refresh(RefreshKind::Backup),
             "IPv6" => self.refresh(RefreshKind::Ipv6),
             "WiFi / Wireless" => self.refresh(RefreshKind::Wifi),
+            "Routing" => self.refresh(RefreshKind::Routing),
+            "CapsMAN" => self.refresh(RefreshKind::Capsman),
+            "Config Diff" => self.load_config_diff_snapshots(),
             _ => {}
         }
     }
@@ -5984,6 +6245,704 @@ impl RustBoxApp {
                     self.batch.script.clone(),
                     self.batch_tx.clone(),
                 );
+            }
+        }
+    }
+
+    fn routing_window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        let mut refresh = false;
+        let mut reset_bgp: Option<String> = None;
+
+        let window_response = egui::Window::new("Routing (BGP / OSPF)")
+            .id(egui::Id::unique("rustbox-window-routing"))
+            .order(egui::Order::Foreground)
+            .open(open)
+            .default_pos(self.win_pos("Routing", [460.0, 170.0]))
+            .default_size(self.win_size("Routing", [900.0, 420.0]))
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh").clicked() {
+                        refresh = true;
+                    }
+                    ui.selectable_value(&mut self.routing.tab, 0, "Routes (RIB)");
+                    ui.selectable_value(&mut self.routing.tab, 1, "BGP Sessions");
+                    ui.selectable_value(&mut self.routing.tab, 2, "OSPF");
+                    ui.label(
+                        RichText::new(format!("RouterOS {:?}", self.routing.version))
+                            .small()
+                            .weak(),
+                    );
+                });
+                ui.separator();
+
+                if self.l2_mode {
+                    ui.label("Routing needs a Layer 3 RouterOS session.");
+                    return;
+                }
+
+                match self.routing.tab {
+                    0 => {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.routing.filter_bgp, "BGP");
+                            ui.checkbox(&mut self.routing.filter_ospf, "OSPF");
+                            ui.checkbox(&mut self.routing.filter_static, "Static");
+                            ui.label("Prefix");
+                            ui.add(
+                                TextEdit::singleline(&mut self.routing.search)
+                                    .desired_width(160.0)
+                                    .hint_text("10.0.0.0/8"),
+                            );
+                        });
+                        ui.separator();
+                        let any_filter = self.routing.filter_bgp
+                            || self.routing.filter_ospf
+                            || self.routing.filter_static;
+                        let rows: Vec<UnifiedRoute> = self
+                            .routing
+                            .routes
+                            .iter()
+                            .filter(|row| {
+                                !any_filter
+                                    || (self.routing.filter_bgp && row.flags.bgp)
+                                    || (self.routing.filter_ospf && row.flags.ospf)
+                                    || (self.routing.filter_static && row.flags.is_static)
+                            })
+                            .filter(|row| row.matches_prefix(self.routing.search.trim()))
+                            .cloned()
+                            .collect();
+
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("routing-rib-rows")
+                                .striped(true)
+                                .min_col_width(70.0)
+                                .show(ui, |ui| {
+                                    ui.strong("Flags");
+                                    ui.strong("Dst Address");
+                                    ui.strong("Gateway");
+                                    ui.strong("Distance");
+                                    ui.strong("Table");
+                                    ui.strong("BGP AS Path");
+                                    ui.end_row();
+                                    for row in &rows {
+                                        ui.label(row.flags.label());
+                                        ui.label(&row.dst_address);
+                                        ui.label(&row.gateway);
+                                        ui.label(&row.distance);
+                                        ui.label(&row.routing_table);
+                                        ui.label(&row.bgp_as_path);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                    }
+                    1 => {
+                        let rows = self.routing.bgp.clone();
+                        let mut selected = self.routing.selected_bgp.clone();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(selected.is_some(), egui::Button::new("Reset"))
+                                .clicked()
+                            {
+                                reset_bgp = selected.clone();
+                            }
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("routing-bgp-rows")
+                                .striped(true)
+                                .min_col_width(70.0)
+                                .show(ui, |ui| {
+                                    ui.strong("State");
+                                    ui.strong("Name");
+                                    ui.strong("Remote Address");
+                                    ui.strong("Remote AS");
+                                    ui.strong("Uptime");
+                                    ui.strong("Prefixes");
+                                    ui.end_row();
+                                    for row in &rows {
+                                        let color = match row.severity() {
+                                            "green" => egui::Color32::from_rgb(80, 200, 120),
+                                            "amber" => egui::Color32::from_rgb(255, 180, 0),
+                                            _ => egui::Color32::from_rgb(230, 80, 80),
+                                        };
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            RichText::new(if row.state.is_empty() {
+                                                "unknown"
+                                            } else {
+                                                row.state.as_str()
+                                            })
+                                            .color(color),
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(&row.name);
+                                        ui.label(&row.remote_address);
+                                        ui.label(&row.remote_as);
+                                        ui.label(&row.uptime);
+                                        ui.label(&row.prefix_count);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                        self.routing.selected_bgp = selected;
+                    }
+                    _ => {
+                        ui.label(RichText::new("Instances").strong());
+                        egui::Grid::new("ospf-instance-rows")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("Name");
+                                ui.strong("Router ID");
+                                ui.strong("Version");
+                                ui.end_row();
+                                for row in &self.routing.ospf_instances {
+                                    ui.label(&row.name);
+                                    ui.label(&row.router_id);
+                                    ui.label(&row.version);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.separator();
+                        ui.label(RichText::new("Areas").strong());
+                        egui::Grid::new("ospf-area-rows")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("Name");
+                                ui.strong("Area ID");
+                                ui.strong("Instance");
+                                ui.end_row();
+                                for row in &self.routing.ospf_areas {
+                                    ui.label(&row.name);
+                                    ui.label(&row.area_id);
+                                    ui.label(&row.instance);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.separator();
+                        ui.label(RichText::new("Neighbors").strong());
+                        egui::Grid::new("ospf-neighbor-rows")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("State");
+                                ui.strong("Address");
+                                ui.strong("Router ID");
+                                ui.strong("Priority");
+                                ui.strong("Dead Time");
+                                ui.strong("Interface");
+                                ui.end_row();
+                                for row in &self.routing.ospf_neighbors {
+                                    let color = if row.is_full() {
+                                        egui::Color32::from_rgb(80, 200, 120)
+                                    } else {
+                                        egui::Color32::from_rgb(255, 180, 0)
+                                    };
+                                    ui.label(RichText::new(row.state.as_str()).color(color));
+                                    ui.label(&row.address);
+                                    ui.label(&row.router_id);
+                                    ui.label(&row.priority);
+                                    ui.label(&row.dead_time);
+                                    ui.label(&row.interface);
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                }
+            });
+
+        if let Some(inner) = window_response {
+            self.track_geometry("Routing", inner.response.rect, *open);
+        }
+        if refresh {
+            self.refresh(RefreshKind::Routing);
+        }
+        if let Some(id) = reset_bgp {
+            self.run_command(
+                rustbox_protocol::routing::bgp_reset_words(self.routing.version, &id),
+                "BGP session reset",
+                RefreshKind::Routing,
+            );
+        }
+    }
+
+    fn capsman_window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        let mut refresh = false;
+        let mut kick: Option<String> = None;
+        let mut provision: Option<String> = None;
+
+        let paths = if self.capsman.generation == "wifi" {
+            rustbox_protocol::capsman::capsman_paths(RouterVersion::V7, true)
+        } else {
+            rustbox_protocol::capsman::capsman_paths(RouterVersion::V6, false)
+        };
+
+        let window_response = egui::Window::new("CapsMAN")
+            .id(egui::Id::unique("rustbox-window-capsman"))
+            .order(egui::Order::Foreground)
+            .open(open)
+            .default_pos(self.win_pos("CapsMAN", [480.0, 190.0]))
+            .default_size(self.win_size("CapsMAN", [880.0, 400.0]))
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Refresh").clicked() {
+                        refresh = true;
+                    }
+                    let enabled = if self.capsman.status.enabled {
+                        RichText::new("Enabled").color(egui::Color32::from_rgb(80, 200, 120))
+                    } else {
+                        RichText::new("Disabled").color(egui::Color32::from_rgb(230, 80, 80))
+                    };
+                    ui.label(enabled);
+                    ui.separator();
+                    ui.label(format!("CAPs: {}", self.capsman.status.caps));
+                    ui.label(format!("Radios: {}", self.capsman.radios.len()));
+                    ui.label(format!("Clients: {}", self.capsman.registrations.len()));
+                    ui.separator();
+                    ui.label(RichText::new(&self.capsman.generation).small().weak());
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.capsman.tab, 0, "Radios");
+                    ui.selectable_value(&mut self.capsman.tab, 1, "Registrations");
+                    ui.selectable_value(&mut self.capsman.tab, 2, "Provisioning");
+                });
+                ui.separator();
+
+                match self.capsman.tab {
+                    0 => {
+                        let rows = self.capsman.radios.clone();
+                        let mut selected = self.capsman.selected_radio.clone();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(selected.is_some(), egui::Button::new("Provision"))
+                                .clicked()
+                            {
+                                provision = selected.clone();
+                            }
+                        });
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("capsman-radio-rows")
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    ui.strong("Name");
+                                    ui.strong("Address");
+                                    ui.strong("Band");
+                                    ui.strong("Channel");
+                                    ui.strong("Identity");
+                                    ui.end_row();
+                                    for row in &rows {
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            &row.name,
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(&row.address);
+                                        ui.label(&row.band);
+                                        ui.label(&row.channel);
+                                        ui.label(&row.identity);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                        self.capsman.selected_radio = selected;
+                    }
+                    1 => {
+                        let rows = self.capsman.registrations.clone();
+                        let mut selected = self.capsman.selected_client.clone();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(selected.is_some(), egui::Button::new("Kick"))
+                                .clicked()
+                            {
+                                kick = selected.clone();
+                            }
+                        });
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("capsman-client-rows")
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    ui.strong("Signal");
+                                    ui.strong("SSID");
+                                    ui.strong("MAC");
+                                    ui.strong("Interface");
+                                    ui.strong("Tx Rate");
+                                    ui.strong("Rx Rate");
+                                    ui.strong("Uptime");
+                                    ui.end_row();
+                                    for row in &rows {
+                                        let color = match row.quality() {
+                                            "green" => egui::Color32::from_rgb(80, 200, 120),
+                                            "amber" => egui::Color32::from_rgb(255, 180, 0),
+                                            "red" => egui::Color32::from_rgb(230, 80, 80),
+                                            _ => egui::Color32::GRAY,
+                                        };
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            RichText::new(if row.signal.is_empty() {
+                                                "-"
+                                            } else {
+                                                row.signal.as_str()
+                                            })
+                                            .color(color),
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(&row.ssid);
+                                        ui.label(&row.mac_address);
+                                        ui.label(&row.interface);
+                                        ui.label(&row.tx_rate);
+                                        ui.label(&row.rx_rate);
+                                        ui.label(&row.uptime);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                        self.capsman.selected_client = selected;
+                    }
+                    _ => {
+                        egui::Grid::new("capsman-provisioning-rows")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("Action");
+                                ui.strong("Comment");
+                                ui.strong("Hardware");
+                                ui.end_row();
+                                for row in &self.capsman.provisioning {
+                                    ui.label(&row.action);
+                                    ui.label(&row.comment);
+                                    ui.label(&row.hw_supported);
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                }
+            });
+
+        if let Some(inner) = window_response {
+            self.track_geometry("CapsMAN", inner.response.rect, *open);
+        }
+        if refresh {
+            self.refresh(RefreshKind::Capsman);
+        }
+        if let Some(id) = kick {
+            self.run_command(
+                rustbox_protocol::capsman::kick_client_words(paths, &id),
+                "Client kicked",
+                RefreshKind::Capsman,
+            );
+        }
+        if let Some(id) = provision {
+            self.run_command(
+                rustbox_protocol::capsman::provision_radio_words(paths, &id),
+                "Radio provisioned",
+                RefreshKind::Capsman,
+            );
+        }
+    }
+
+    fn config_diff_window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        let mut compare = false;
+        let mut save_snapshot = false;
+        let mut apply_open = false;
+
+        let mut sources: Vec<(DiffSource, String)> =
+            vec![(DiffSource::Live, String::from("Live Router"))];
+        for tab in &self.tabs {
+            sources.push((DiffSource::Tab(tab.id), format!("Tab: {}", tab.label)));
+        }
+        for snapshot in &self.config_diff.snapshots {
+            sources.push((
+                DiffSource::Snapshot(snapshot.timestamp),
+                format!(
+                    "Snapshot {} ({})",
+                    snapshot.timestamp, snapshot.routeros_version
+                ),
+            ));
+        }
+
+        let window_response = egui::Window::new("Config Diff")
+            .id(egui::Id::unique("rustbox-window-config-diff"))
+            .order(egui::Order::Foreground)
+            .open(open)
+            .default_pos(self.win_pos("Config Diff", [500.0, 210.0]))
+            .default_size(self.win_size("Config Diff", [980.0, 520.0]))
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Left");
+                    egui::ComboBox::from_id_salt("diff-left")
+                        .selected_text(self.config_diff.left_source.label())
+                        .show_ui(ui, |ui| {
+                            for (source, label) in &sources {
+                                ui.selectable_value(
+                                    &mut self.config_diff.left_source,
+                                    source.clone(),
+                                    label,
+                                );
+                            }
+                        });
+                    ui.label("Right");
+                    egui::ComboBox::from_id_salt("diff-right")
+                        .selected_text(self.config_diff.right_source.label())
+                        .show_ui(ui, |ui| {
+                            for (source, label) in &sources {
+                                ui.selectable_value(
+                                    &mut self.config_diff.right_source,
+                                    source.clone(),
+                                    label,
+                                );
+                            }
+                        });
+                    if ui.button("Compare").clicked() {
+                        compare = true;
+                    }
+                    if ui.button("Save Snapshot").clicked() {
+                        save_snapshot = true;
+                    }
+                    ui.checkbox(&mut self.config_diff.unified, "Unified view");
+                    if ui
+                        .add_enabled(
+                            !self.config_diff.patch.is_empty(),
+                            egui::Button::new("Export / Apply Patch"),
+                        )
+                        .clicked()
+                    {
+                        apply_open = true;
+                    }
+                    if ui.button("Reload Snapshots").clicked() {
+                        self.load_config_diff_snapshots();
+                    }
+                });
+                ui.separator();
+
+                if self.config_diff.diff.is_empty() {
+                    ui.label("Choose sources and press Compare.");
+                    return;
+                }
+
+                if self.config_diff.unified {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for entry in &self.config_diff.diff {
+                            match entry.kind {
+                                DiffKind::Unchanged => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "  {}",
+                                            entry
+                                                .left
+                                                .as_ref()
+                                                .map(|s| s.text.as_str())
+                                                .unwrap_or_default()
+                                        ))
+                                        .weak(),
+                                    );
+                                }
+                                DiffKind::Added => {
+                                    if let Some(right) = &entry.right {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(80, 200, 120),
+                                            format!("+ {}", right.text),
+                                        );
+                                    }
+                                }
+                                DiffKind::Removed => {
+                                    if let Some(left) = &entry.left {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(230, 80, 80),
+                                            format!("- {}", left.text),
+                                        );
+                                    }
+                                }
+                                DiffKind::Modified => {
+                                    if let Some(left) = &entry.left {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(255, 180, 0),
+                                            format!("~ {}", left.text),
+                                        );
+                                    }
+                                    if let Some(right) = &entry.right {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(80, 200, 120),
+                                            format!("+ {}", right.text),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    ui.columns(2, |columns| {
+                        egui::ScrollArea::vertical().id_salt("diff-left-view").show(
+                            &mut columns[0],
+                            |ui| {
+                                for entry in &self.config_diff.diff {
+                                    if let Some(left) = &entry.left {
+                                        let text = match entry.kind {
+                                            DiffKind::Unchanged => RichText::new(&left.text).weak(),
+                                            DiffKind::Removed => RichText::new(&left.text)
+                                                .color(egui::Color32::from_rgb(230, 80, 80)),
+                                            DiffKind::Modified => RichText::new(&left.text)
+                                                .color(egui::Color32::from_rgb(255, 180, 0)),
+                                            DiffKind::Added => continue,
+                                        };
+                                        ui.label(text);
+                                    }
+                                }
+                            },
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("diff-right-view")
+                            .show(&mut columns[1], |ui| {
+                                for entry in &self.config_diff.diff {
+                                    if let Some(right) = &entry.right {
+                                        let text = match entry.kind {
+                                            DiffKind::Unchanged => {
+                                                RichText::new(&right.text).weak()
+                                            }
+                                            DiffKind::Added => RichText::new(&right.text)
+                                                .color(egui::Color32::from_rgb(80, 200, 120)),
+                                            DiffKind::Modified => RichText::new(&right.text)
+                                                .color(egui::Color32::from_rgb(80, 200, 120)),
+                                            DiffKind::Removed => continue,
+                                        };
+                                        ui.label(text);
+                                    }
+                                }
+                            });
+                    });
+                }
+            });
+
+        if let Some(inner) = window_response {
+            self.track_geometry("Config Diff", inner.response.rect, *open);
+        }
+
+        if compare {
+            let left = self.config_diff.left_source.clone();
+            let right = self.config_diff.right_source.clone();
+            self.fetch_diff_side(0, left);
+            self.fetch_diff_side(1, right);
+        }
+
+        if save_snapshot {
+            let text = if self.config_diff.right_text.is_empty() {
+                self.config_diff.left_text.clone()
+            } else {
+                self.config_diff.right_text.clone()
+            };
+            if text.is_empty() {
+                self.status = String::from("Nothing to save; compare or fetch a config first");
+            } else {
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or(0);
+                let snapshot = RscSnapshot {
+                    profile_id: self.connected_host.clone(),
+                    timestamp,
+                    routeros_version: self.telemetry.version.clone(),
+                    rsc: text,
+                };
+                match SnapshotStore::default_location().save(&snapshot) {
+                    Ok(path) => {
+                        let _ = SnapshotStore::default_location().prune(&self.connected_host, 10);
+                        self.status = format!("Snapshot saved to {}", path.display());
+                        self.load_config_diff_snapshots();
+                    }
+                    Err(err) => self.status = format!("Snapshot save failed: {err}"),
+                }
+            }
+        }
+
+        if apply_open {
+            self.config_diff.apply_open = true;
+        }
+
+        if self.config_diff.apply_open {
+            let mut close = false;
+            let mut export = false;
+            let mut apply = false;
+            let mut patch_edit = self.config_diff.patch.clone();
+            egui::Window::new("Export / Apply Patch")
+                .id(egui::Id::unique("rustbox-config-patch"))
+                .collapsible(false)
+                .resizable(true)
+                .default_width(720.0)
+                .show(ctx, |ui| {
+                    ui.add(
+                        TextEdit::multiline(&mut patch_edit)
+                            .code_editor()
+                            .desired_rows(12)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.checkbox(&mut self.config_diff.apply_safe_mode, "Run in Safe Mode");
+                    let risks = rustbox_protocol::config_diff::high_risk_statements(
+                        &self.config_diff.patch,
+                    );
+                    if !risks.is_empty() {
+                        ui.colored_label(egui::Color32::RED, "High-risk commands detected:");
+                        for risk in &risks {
+                            ui.monospace(risk);
+                        }
+                        ui.checkbox(&mut self.config_diff.risk_ack, "I understand the risk");
+                    }
+                    let can_apply = risks.is_empty() || self.config_diff.risk_ack;
+                    ui.horizontal(|ui| {
+                        if ui.button("Export .rsc").clicked() {
+                            export = true;
+                        }
+                        if ui
+                            .add_enabled(can_apply, egui::Button::new("Apply to Active Router"))
+                            .clicked()
+                        {
+                            apply = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+
+            if export {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("RouterOS script", &["rsc"])
+                    .set_file_name("rustbox-patch.rsc")
+                    .save_file()
+                {
+                    match std::fs::write(&path, self.config_diff.patch.as_bytes()) {
+                        Ok(()) => self.status = format!("Patch saved to {}", path.display()),
+                        Err(err) => self.status = format!("Patch save failed: {err}"),
+                    }
+                }
+            }
+            if apply {
+                if self.config_diff.apply_safe_mode && !self.safe_mode {
+                    self.toggle_safe_mode();
+                }
+                if let Some(session) = &self.session {
+                    self.batch.running = true;
+                    self.batch.outstanding = 1;
+                    backend::run_batch(
+                        self.runtime.handle(),
+                        vec![(self.connected_host.clone(), session.clone())],
+                        self.config_diff.patch.clone(),
+                        self.batch_tx.clone(),
+                    );
+                    self.status = String::from("Patch sent to batch runner (see Batch Script log)");
+                    close = true;
+                } else {
+                    self.status = String::from("No active router session");
+                }
+            }
+            self.config_diff.patch = patch_edit;
+            if close {
+                self.config_diff.apply_open = false;
             }
         }
     }

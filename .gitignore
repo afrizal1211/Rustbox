@@ -3,6 +3,8 @@
 *.img
 *.img.zip
 .projectmem/
+/fuzz/target/
+/fuzz/artifacts/
 
 # OS / editor temp files
 .DS_Store

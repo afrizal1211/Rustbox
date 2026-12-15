@@ -206,7 +206,10 @@ fn get(attributes: &RosAttributes, key: &str) -> String {
 }
 
 fn parse_bool(value: Option<&String>) -> bool {
-    matches!(value.map(String::as_str), Some("true") | Some("yes"))
+    matches!(
+        value.map(String::as_str),
+        Some("") | Some("true") | Some("yes")
+    )
 }
 
 fn rate_of(attributes: &RosAttributes, keys: &[&str]) -> u64 {

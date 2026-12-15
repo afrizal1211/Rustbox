@@ -6,12 +6,16 @@
 
 pub mod api_word;
 pub mod backoff;
+pub mod capsman;
 pub mod commands;
+pub mod config_diff;
 pub mod diagnostics;
 pub mod login;
 pub mod m2;
 pub mod m2_session;
 pub mod mndp;
+pub mod routing;
 pub mod session;
 pub mod transport;
+pub mod version;
 pub mod winbox;

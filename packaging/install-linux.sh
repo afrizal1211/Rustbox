@@ -11,6 +11,7 @@
 # When run under sudo the build runs as $SUDO_USER so cargo comes from the
 # user's ~/.cargo and target/ stays user-owned.
 set -eu
+umask 022
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 SYSTEM=0
