@@ -1561,6 +1561,16 @@ pub fn scrub_wireguard_secrets(records: &mut [rustbox_protocol::domain::DomainRe
     }
 }
 
+/// True when attributes carry an IPv6-literal `address` value.
+/// Used to drop IPv4 rows that ROS6 JG catalogs expose through
+/// the Info-wrapped IPv4-identical `/ipv6/address` handler
+/// ([103,79,20,1]) before they can render as IPv6 addresses.
+pub fn address_is_ipv6(attributes: &RosAttributes) -> bool {
+    attributes
+        .get("address")
+        .is_some_and(|value| value.contains(':'))
+}
+
 /// Extract `(name, rx-bps, tx-bps)` from a monitor-traffic record.
 pub fn traffic_from_record(attributes: &RosAttributes) -> Option<(String, u64, u64)> {
     let name = attributes.get("name")?.clone();
@@ -2151,6 +2161,18 @@ mod tests {
         assert_eq!(record.value("public-key").as_deref(), Some("PUBKEY"));
         assert!(is_wireguard_sensitive_field("Private-Key"));
         assert!(!is_wireguard_sensitive_field("public-key"));
+    }
+
+    #[test]
+    fn address_is_ipv6_requires_colon_literal() {
+        let mut attrs = RosAttributes::new();
+        assert!(!address_is_ipv6(&attrs));
+        attrs.insert(String::from("address"), String::from("192.0.2.1/24"));
+        assert!(!address_is_ipv6(&attrs));
+        attrs.insert(String::from("address"), String::from("2001:db8::1/64"));
+        assert!(address_is_ipv6(&attrs));
+        attrs.insert(String::from("address"), String::from("::1/128"));
+        assert!(address_is_ipv6(&attrs));
     }
 
     #[test]

@@ -430,18 +430,29 @@ pub fn spawn_supervisor(
 
         'connect_loop: loop {
             let credentials = Credentials::new(username.clone(), password.clone());
-            let attempt = if tls {
-                RouterOsSession::connect_tls(
-                    &host,
-                    port,
-                    credentials,
-                    TlsPolicy::Tofu {
-                        expected_fingerprint: tls_fingerprint.clone(),
-                    },
-                )
-                .await
-            } else {
-                RouterOsSession::connect(&host, port, credentials).await
+            let host_ref = &host;
+            let tls_fingerprint = tls_fingerprint.clone();
+            let attempt = tokio::time::timeout(Duration::from_secs(30), async move {
+                if tls {
+                    RouterOsSession::connect_tls(
+                        host_ref,
+                        port,
+                        credentials,
+                        TlsPolicy::Tofu {
+                            expected_fingerprint: tls_fingerprint,
+                        },
+                    )
+                    .await
+                } else {
+                    RouterOsSession::connect(host_ref, port, credentials).await
+                }
+            })
+            .await;
+            let attempt = match attempt {
+                Ok(attempt) => attempt,
+                Err(_) => Err(SessionError::Io(std::io::Error::other(
+                    "connection attempt timed out",
+                ))),
             };
 
             let session = match attempt {
@@ -1411,7 +1422,7 @@ pub fn refresh_wireguard(
                     }
                     let iface_status = ifaces.status;
                     let peer_status = peers.status;
-                    let iface_records: Vec<rustbox_protocol::domain::DomainRecord> = ifaces
+                    let mut iface_records: Vec<rustbox_protocol::domain::DomainRecord> = ifaces
                         .records
                         .iter()
                         .filter(|iface| {
@@ -1421,6 +1432,10 @@ pub fn refresh_wireguard(
                         })
                         .map(|iface| iface.record.clone())
                         .collect();
+                    // Interface records can carry the same secret
+                    // fields as peers (private-key on wg interfaces);
+                    // scrub before rows, inspector, or any UI use.
+                    crate::model::scrub_wireguard_secrets(&mut iface_records);
                     let interfaces = iface_records
                         .iter()
                         .map(|record| WireGuardInterface::from_attributes(&record.attributes))
@@ -1942,6 +1957,29 @@ pub fn refresh_ipv6(
             "IPv6 address",
         )
         .await;
+
+        // ROS6 JG catalogs expose IPv6 address only through an
+        // Info-wrapped handler identical to the IPv4 anchor
+        // ([103,79,20,1]); presenting its rows verbatim would
+        // show IPv4 addresses as IPv6 (and offer their ids to
+        // IPv6 remove/toggle). Keep only IPv6 literals — a real
+        // IPv6 address value always contains ':'. ROS7 uses the
+        // distinct [20,37] handler and is unaffected. Routes get
+        // the strict rtype=3 filter below instead.
+        let address_records_before = address_records.len();
+        let address_records: Vec<_> = address_records
+            .into_iter()
+            .filter(|record| crate::model::address_is_ipv6(&record.attributes))
+            .collect();
+        let address_attrs: Vec<_> = address_attrs
+            .into_iter()
+            .filter(crate::model::address_is_ipv6)
+            .collect();
+        let address_diag = if address_records.len() != address_records_before {
+            format!("{address_diag} (non-IPv6 rows filtered)")
+        } else {
+            address_diag
+        };
 
         // IPv6 routes share the route anchor handler with IPv4;
         // filter strictly to the verified IPv6 subtype (rtype=3).
@@ -2885,18 +2923,28 @@ pub fn discover_romon(runtime: &Handle, spec: RomonDiscoverSpec, events: Unbound
     } = spec;
     runtime.spawn(async move {
         let credentials = Credentials::new(username, password);
-        let session = if tls {
-            RouterOsSession::connect_tls(
-                &gateway,
-                port,
-                credentials,
-                TlsPolicy::Tofu {
-                    expected_fingerprint: tls_fingerprint,
-                },
-            )
-            .await
-        } else {
-            RouterOsSession::connect(&gateway, port, credentials).await
+        let gateway_ref = &gateway;
+        let attempt = tokio::time::timeout(Duration::from_secs(30), async move {
+            if tls {
+                RouterOsSession::connect_tls(
+                    gateway_ref,
+                    port,
+                    credentials,
+                    TlsPolicy::Tofu {
+                        expected_fingerprint: tls_fingerprint,
+                    },
+                )
+                .await
+            } else {
+                RouterOsSession::connect(gateway_ref, port, credentials).await
+            }
+        })
+        .await;
+        let session = match attempt {
+            Ok(attempt) => attempt,
+            Err(_) => Err(SessionError::Io(std::io::Error::other(
+                "RoMON gateway connection timed out",
+            ))),
         };
 
         let session = match session {
@@ -2905,6 +2953,9 @@ pub fn discover_romon(runtime: &Handle, spec: RomonDiscoverSpec, events: Unbound
                 let _ = events.send(UiEvent::Toast(format!(
                     "RoMON gateway connection failed: {err}"
                 )));
+                // Clear the discovering spinner/button in the UI
+                // (main resets romon_discovering on RomonAgents).
+                let _ = events.send(UiEvent::RomonAgents(Vec::new()));
                 return;
             }
         };
@@ -2950,7 +3001,26 @@ pub fn discover_romon(runtime: &Handle, spec: RomonDiscoverSpec, events: Unbound
 }
 
 /// Connect through the native Winbox M2 protocol on TCP 8291.
+/// Typed RouterOS version detection via the resource singleton
+/// (needs a loaded catalog). Returns `None` on any failure —
+/// callers must not guess a generation from that.
+async fn typed_version_detect(backend: &Arc<dyn RouterBackend>) -> Option<RouterVersion> {
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        backend.list_domain_records("/system/resource", 1),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let version = result.records.first()?.value("version")?;
+    match RouterVersion::detect(&version) {
+        RouterVersion::Unknown => None,
+        detected => Some(detected),
+    }
+}
+
 pub fn connect_winbox(
+    tasks: &mut tokio::task::JoinSet<()>,
     runtime: &Handle,
     host: String,
     port: u16,
@@ -2958,49 +3028,166 @@ pub fn connect_winbox(
     password: String,
     events: UnboundedSender<UiEvent>,
 ) {
-    runtime.spawn(async move {
+    tasks.spawn_on(
+        async move {
         let address = format!("{host}:{port}");
-        let mut transport = match M2Transport::connect(&address).await {
-            Ok(transport) => transport,
-            Err(err) => {
+        let mut transport =
+            match tokio::time::timeout(Duration::from_secs(30), M2Transport::connect(&address))
+                .await
+            {
+                Ok(Ok(transport)) => transport,
+                Ok(Err(err)) => {
+                    let _ = events.send(UiEvent::Disconnected(format!(
+                        "Winbox connect failed: {err}"
+                    )));
+                    return;
+                }
+                Err(_) => {
+                    let _ = events.send(UiEvent::Disconnected(String::from(
+                        "Winbox connect timed out",
+                    )));
+                    return;
+                }
+            };
+
+        let _ = events.send(UiEvent::Toast(String::from("Authenticating…")));
+        let password = zeroize::Zeroizing::new(password);
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            transport.login(&username, password.as_str()),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
                 let _ = events.send(UiEvent::Disconnected(format!(
-                    "Winbox connect failed: {err}"
+                    "Winbox authentication failed: {err}"
                 )));
                 return;
             }
-        };
-
-        let password = zeroize::Zeroizing::new(password);
-        if let Err(err) = transport.login(&username, password.as_str()).await {
-            let _ = events.send(UiEvent::Disconnected(format!(
-                "Winbox authentication failed: {err}"
-            )));
-            return;
-        }
-
-        let mut catalog = JgCatalog::new();
-        match CatalogCache::default_location().load() {
-            Ok(Some(bytes)) => match JgCatalog::decode(&bytes) {
-                Ok(parsed) => catalog = parsed,
-                Err(err) => {
-                    let _ =
-                        events.send(UiEvent::Toast(format!("Ignoring corrupt JG cache: {err}")));
-                }
-            },
-            Ok(None) => {}
-            Err(err) => {
-                let _ = events.send(UiEvent::Toast(format!("JG cache read failed: {err}")));
+            Err(_) => {
+                let _ = events.send(UiEvent::Disconnected(String::from(
+                    "Winbox authentication timed out",
+                )));
+                return;
             }
         }
+
         let m2_catalog = Arc::new(std::sync::Mutex::new(M2Catalog::with_known_handlers()));
-        let jg_catalog = Arc::new(std::sync::Mutex::new(catalog));
-        let multiplexer = transport.into_multiplexer(m2_catalog, jg_catalog);
+        let jg_catalog = Arc::new(std::sync::Mutex::new(JgCatalog::new()));
+        let multiplexer = Arc::new(transport.into_multiplexer(m2_catalog, jg_catalog.clone()));
+        let backend: Arc<dyn RouterBackend> = multiplexer.clone();
+
+        // Detect the RouterOS generation BEFORE touching any
+        // catalog cache: schemas are not interchangeable across
+        // generations, so the cache is version-scoped (v6/v7) and
+        // a foreign-generation cache must never seed this session.
+        let _ = events.send(UiEvent::Toast(String::from(
+            "Authenticated — detecting RouterOS version…",
+        )));
+        // Generation detection BEFORE any catalog is trusted.
+        // Measured root cause of long connects (M24): the word
+        // query below takes ~22 s and returns empty while the JG
+        // catalog is still empty (slow mepty fallback), on both
+        // generations. A typed resource listing against a loaded
+        // catalog answers in milliseconds — so first validate a
+        // generation-scoped cache by listing against it; a
+        // mismatch discards that cache without using it.
+        let mut detected_version = RouterVersion::Unknown;
+        for generation in [RouterVersion::V6, RouterVersion::V7] {
+            let suffix = match generation {
+                RouterVersion::V6 => "v6",
+                _ => "v7",
+            };
+            let candidate = CatalogCache::for_version_suffix(suffix);
+            let Ok(Some(bytes)) = candidate.load() else {
+                continue;
+            };
+            let Ok(parsed) = JgCatalog::decode(&bytes) else {
+                let _ = events.send(UiEvent::Toast(format!(
+                    "Ignoring corrupt JG cache ({suffix})"
+                )));
+                continue;
+            };
+            *jg_catalog.lock().expect("jg catalog mutex poisoned") = parsed;
+            match typed_version_detect(&backend).await {
+                Some(version) if version == generation => {
+                    detected_version = version;
+                    break;
+                }
+                _ => {
+                    *jg_catalog.lock().expect("jg catalog mutex poisoned") = JgCatalog::new();
+                }
+            }
+        }
+        // Word fallback only with a loaded catalog: with an empty
+        // catalog it takes ~22 s and returns empty on both
+        // generations (M24 measurement), and the post-download
+        // typed re-detect below still fixes the generation (and
+        // the scoped cache suffix) after a fresh fetch.
+        if detected_version == RouterVersion::Unknown && !multiplexer.jg_catalog().is_empty() {
+            if let Ok(Ok(records)) = tokio::time::timeout(
+                Duration::from_secs(5),
+                query(
+                    &backend,
+                    vec![
+                        b"/system/resource/print".to_vec(),
+                        b"=.proplist=version".to_vec(),
+                    ],
+                ),
+            )
+            .await
+            {
+                if let Some(version) = records.first().and_then(|record| record.get("version")) {
+                    detected_version = RouterVersion::detect(version);
+                }
+            }
+        }
+        if detected_version != RouterVersion::Unknown {
+            *multiplexer
+                .version_handle()
+                .lock()
+                .expect("version mutex poisoned") = detected_version;
+        }
+        let cache_suffix = match detected_version {
+            RouterVersion::V6 => "v6",
+            RouterVersion::V7 => "v7",
+            RouterVersion::Unknown => "current",
+        };
+        let scoped_cache = CatalogCache::for_version_suffix(cache_suffix);
+        if detected_version != RouterVersion::Unknown && multiplexer.jg_catalog().is_empty() {
+            // Word-detect succeeded but no cache was validated
+            // above: load the generation-scoped cache now.
+            match scoped_cache.load() {
+                Ok(Some(bytes)) => match JgCatalog::decode(&bytes) {
+                    Ok(parsed) => {
+                        *jg_catalog.lock().expect("jg catalog mutex poisoned") = parsed;
+                    }
+                    Err(err) => {
+                        let _ = events.send(UiEvent::Toast(format!(
+                            "Ignoring corrupt JG cache: {err}"
+                        )));
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    let _ =
+                        events.send(UiEvent::Toast(format!("JG cache read failed: {err}")));
+                }
+            }
+        }
+        if detected_version == RouterVersion::Unknown {
+            let _ = events.send(UiEvent::Toast(String::from(
+                "RouterOS version not detected; fetching catalog without cache reuse",
+            )));
+        }
 
         // Populate the catalog on first contact; reuse the saved cache afterwards.
         let mut live_catalog = multiplexer.jg_catalog();
         if live_catalog.is_empty() {
+            let _ = events.send(UiEvent::Toast(String::from("Loading JG catalog…")));
             match tokio::time::timeout(
-                Duration::from_secs(30),
+                Duration::from_secs(60),
                 multiplexer.refresh_jg_catalog(),
             )
             .await
@@ -3034,35 +3221,33 @@ pub fn connect_winbox(
                 }
             }
         }
+        if detected_version == RouterVersion::Unknown && !live_catalog.is_empty() {
+            if let Some(version) = typed_version_detect(&backend).await {
+                detected_version = version;
+                *multiplexer
+                    .version_handle()
+                    .lock()
+                    .expect("version mutex poisoned") = detected_version;
+            }
+        }
         if !live_catalog.is_empty() {
-            if let Err(err) = CatalogCache::default_location().save(&live_catalog.encode()) {
+            let final_suffix = match detected_version {
+                RouterVersion::V6 => "v6",
+                RouterVersion::V7 => "v7",
+                RouterVersion::Unknown => "current",
+            };
+            let scoped_cache = CatalogCache::for_version_suffix(final_suffix);
+            if let Err(err) = scoped_cache.save(&live_catalog.encode()) {
                 let _ = events.send(UiEvent::Toast(format!("JG cache save failed: {err}")));
             }
         }
 
         let trace = multiplexer.trace_handle();
-        let version_handle = multiplexer.version_handle();
-        let backend: Arc<dyn RouterBackend> = Arc::new(multiplexer);
-        if let Ok(Ok(records)) = tokio::time::timeout(
-            Duration::from_secs(5),
-            query(
-                &backend,
-                vec![
-                    b"/system/resource/print".to_vec(),
-                    b"=.proplist=version".to_vec(),
-                ],
-            ),
-        )
-        .await
-        {
-            if let Some(version) = records.first().and_then(|record| record.get("version")) {
-                *version_handle.lock().expect("version mutex poisoned") =
-                    RouterVersion::detect(version);
-            }
-        }
         let _ = events.send(UiEvent::M2TraceHandle(trace));
         let _ = events.send(UiEvent::Connected { session: backend });
-    });
+        },
+        runtime,
+    );
 }
 
 /// Reload routing RIB, BGP sessions, and OSPF tables.

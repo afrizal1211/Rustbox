@@ -190,6 +190,15 @@ impl CatalogCache {
         Self::new(default_config_dir().join("jg-catalog.bin"))
     }
 
+    /// Version-scoped cache location (`jg-catalog-<suffix>.bin`),
+    /// so incompatible RouterOS generations never share a schema
+    /// cache (a v7 catalog must never seed a v6 session or vice
+    /// versa). RBJG formats are unchanged; only the filename
+    /// gains the generation suffix.
+    pub fn for_version_suffix(suffix: &str) -> Self {
+        Self::new(default_config_dir().join(format!("jg-catalog-{suffix}.bin")))
+    }
+
     /// Cache path.
     pub fn path(&self) -> &Path {
         &self.path
@@ -420,6 +429,28 @@ mod tests {
             ca_cert_path: None,
             windows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn catalog_cache_version_suffix_paths_are_separate() {
+        let v6 = CatalogCache::for_version_suffix("v6");
+        let v7 = CatalogCache::for_version_suffix("v7");
+        let legacy = CatalogCache::default_location();
+        assert!(v6.path().ends_with("jg-catalog-v6.bin"));
+        assert!(v7.path().ends_with("jg-catalog-v7.bin"));
+        assert!(legacy.path().ends_with("jg-catalog.bin"));
+        assert_ne!(v6.path(), v7.path());
+        // Round-trip through the suffixed file only.
+        let dir = temp_config_path();
+        let file = dir.with_file_name("jg-catalog-v6.bin");
+        let cache = CatalogCache::new(&file);
+        cache.save(b"RBJG6-test").unwrap();
+        assert_eq!(
+            cache.load().unwrap().as_deref(),
+            Some(b"RBJG6-test".as_ref())
+        );
+        let other = CatalogCache::new(dir.with_file_name("jg-catalog-v7.bin"));
+        assert_eq!(other.load().unwrap(), None);
     }
 
     #[test]

@@ -1161,6 +1161,521 @@ async fn chr_winbox_domain_modules_probe() {
     );
 }
 
+/// Controlled connection-lifecycle timing (M24): sequential
+/// cycles measuring TCP connect, Winbox login, version query,
+/// cold JG catalog refresh, cache encode/decode, and close —
+/// then API connect/login/query cycles. No failed-login floods:
+/// correct lab credentials, one login per cycle.
+#[tokio::test]
+#[ignore = "requires lab CHR (v6 or v7) via chr6-run.sh / chr-run.sh"]
+async fn chr_lifecycle_timing() {
+    use rustbox_protocol::transport::RouterBackend as _;
+    let address = winbox_address();
+    let credentials = credentials();
+    for cycle in 0..3 {
+        let t0 = std::time::Instant::now();
+        let mut transport = match M2Transport::connect(&address).await {
+            Ok(t) => t,
+            Err(err) => {
+                println!("LIFE cycle={cycle} connect failed: {err}");
+                continue;
+            }
+        };
+        println!(
+            "LIFE cycle={cycle} tcp_connect_ms={}",
+            t0.elapsed().as_millis()
+        );
+        let t_login = std::time::Instant::now();
+        let mut logged_in = false;
+        for attempt in 0..3 {
+            match tokio::time::timeout(
+                Duration::from_secs(20),
+                transport.login(
+                    &credentials.username,
+                    secrecy::ExposeSecret::expose_secret(&credentials.password),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    logged_in = true;
+                    break;
+                }
+                _ => {
+                    println!("LIFE cycle={cycle} login attempt {attempt} failed");
+                    match M2Transport::connect(&address).await {
+                        Ok(t) => transport = t,
+                        Err(err) => {
+                            println!("LIFE cycle={cycle} reconnect failed: {err}");
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+        if !logged_in {
+            println!("LIFE cycle={cycle} login FAILED");
+            continue;
+        }
+        println!(
+            "LIFE cycle={cycle} login_ms={}",
+            t_login.elapsed().as_millis()
+        );
+        let m2_catalog = std::sync::Arc::new(Mutex::new(M2Catalog::with_known_handlers()));
+        let jg_catalog = std::sync::Arc::new(Mutex::new(JgCatalog::new()));
+        let multiplexer: M2Multiplexer = transport.into_multiplexer(m2_catalog, jg_catalog);
+        // Version detection stage (same word query the backend uses).
+        let t_version = std::time::Instant::now();
+        let mut version_text = String::new();
+        if let Ok(mut stream) = multiplexer
+            .execute(vec![
+                b"/system/resource/print".to_vec(),
+                b"=.proplist=version".to_vec(),
+            ])
+            .await
+        {
+            while let Some(reply) = stream.next().await {
+                match reply {
+                    ApiReply::Record(row) => {
+                        if let Some(v) = row.get("version") {
+                            version_text = v.clone();
+                        }
+                    }
+                    ApiReply::Done { .. } | ApiReply::Error(_) => break,
+                }
+            }
+        }
+        println!(
+            "LIFE cycle={cycle} version_ms={} version={version_text:?}",
+            t_version.elapsed().as_millis()
+        );
+        // Cold catalog download stage.
+        let t_catalog = std::time::Instant::now();
+        match tokio::time::timeout(Duration::from_secs(180), multiplexer.refresh_jg_catalog()).await
+        {
+            Ok(Ok(report)) => println!(
+                "LIFE cycle={cycle} catalog_ms={} entries={} decoded={}/{}",
+                t_catalog.elapsed().as_millis(),
+                report.entries,
+                report.decoded,
+                report.plugins
+            ),
+            Ok(Err(err)) => {
+                println!(
+                    "LIFE cycle={cycle} catalog failed after {}ms: {err}",
+                    t_catalog.elapsed().as_millis()
+                );
+                continue;
+            }
+            Err(_) => {
+                println!("LIFE cycle={cycle} catalog TIMED OUT at 180s");
+                continue;
+            }
+        }
+        // Cache encode/decode stage (warm-path cost).
+        let t_cache = std::time::Instant::now();
+        let encoded = multiplexer.jg_catalog().encode();
+        let decoded_ok = JgCatalog::decode(&encoded).is_ok();
+        println!(
+            "LIFE cycle={cycle} cache_roundtrip_ms={} bytes={} ok={decoded_ok}",
+            t_cache.elapsed().as_millis(),
+            encoded.len()
+        );
+        // Disconnect stage: protocol close + drop.
+        let t_close = std::time::Instant::now();
+        multiplexer.close().await;
+        drop(multiplexer);
+        println!(
+            "LIFE cycle={cycle} close_ms={} total_ms={}",
+            t_close.elapsed().as_millis(),
+            t0.elapsed().as_millis()
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    for cycle in 0..3 {
+        let t0 = std::time::Instant::now();
+        match connect_api_try(&api_address()).await {
+            Some(api) => {
+                let connect_ms = t0.elapsed().as_millis();
+                let t_q = std::time::Instant::now();
+                let rows = collect(
+                    &api,
+                    vec![
+                        b"/system/resource/print".to_vec(),
+                        b"=.proplist=version".to_vec(),
+                    ],
+                )
+                .await
+                .unwrap_or_default();
+                println!(
+                    "LIFE api cycle={cycle} connect_ms={connect_ms} query_ms={} version={:?} drop_ms={}",
+                    t_q.elapsed().as_millis(),
+                    rows.first().and_then(|r| r.get("version")),
+                    t0.elapsed().as_millis()
+                );
+                drop(api);
+            }
+            None => println!("LIFE api cycle={cycle} connect FAILED"),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// RouterOS 6.x CHR probe (M23): native Winbox auth + JG catalog
+/// download + domain listings, then API word queries. Print-only
+/// evidence gathering; never saves the catalog to the shared
+/// on-disk cache (v7 cache isolation). Requires the lab script to
+/// boot a 6.49.x CHR with winbox/api forwarded to the usual ports
+/// and CHR_PASS set to the lab password (empty for a stock image).
+#[tokio::test]
+#[ignore = "requires RouterOS 6.x CHR lab (see /tmp/opencode/ros6)"]
+async fn chr_ros6_probe() {
+    let address = winbox_address();
+    let credentials = credentials();
+    let mut transport = match M2Transport::connect(&address).await {
+        Ok(t) => t,
+        Err(err) => {
+            println!("ROS6 winbox connect failed: {err}");
+            return;
+        }
+    };
+    // Retry login a few times: a just-booted CHR can answer TCP
+    // before its auth service is fully ready (observed
+    // confirmation mismatch on an early attempt).
+    let mut login_outcome = None;
+    for attempt in 0..3 {
+        match tokio::time::timeout(
+            Duration::from_secs(20),
+            transport.login(
+                &credentials.username,
+                secrecy::ExposeSecret::expose_secret(&credentials.password),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(())) => {
+                login_outcome = Some(Ok(()));
+                break;
+            }
+            Ok(Err(err)) => {
+                login_outcome = Some(Err(format!("{err}")));
+            }
+            Err(_) => {
+                login_outcome = Some(Err(String::from("timeout")));
+            }
+        }
+        println!("ROS6 winbox login attempt {attempt} failed, retrying");
+        match M2Transport::connect(&address).await {
+            Ok(t) => transport = t,
+            Err(err) => {
+                println!("ROS6 winbox reconnect failed: {err}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    match login_outcome {
+        Some(Ok(())) => {
+            println!(
+                "ROS6 winbox authenticated encrypted={}",
+                transport.is_encrypted()
+            );
+        }
+        Some(Err(err)) => {
+            println!("ROS6 winbox login failed: {err}");
+            return;
+        }
+        None => {
+            println!("ROS6 winbox login not attempted");
+            return;
+        }
+    }
+    let m2_catalog = std::sync::Arc::new(Mutex::new(M2Catalog::with_known_handlers()));
+    let jg_catalog = std::sync::Arc::new(Mutex::new(JgCatalog::new()));
+    let multiplexer: M2Multiplexer = transport.into_multiplexer(m2_catalog, jg_catalog);
+    match tokio::time::timeout(Duration::from_secs(240), multiplexer.refresh_jg_catalog()).await {
+        Ok(Ok(report)) => {
+            let catalog = multiplexer.jg_catalog();
+            println!(
+                "ROS6 catalog report entries={} paths={}",
+                report.entries,
+                catalog.paths().len()
+            );
+            for path in catalog.paths() {
+                let lp = path.to_ascii_lowercase();
+                if lp.contains("queue")
+                    || lp.contains("wireguard")
+                    || lp.contains("package")
+                    || lp.contains("routerboard")
+                    || lp.contains("/log")
+                    || lp.contains("cap")
+                    || lp.contains("radio")
+                {
+                    let e = catalog.get(&path).unwrap();
+                    println!(
+                        "ROS6 cand {path} handler={:?} hierarchy={:?}",
+                        e.sys_to, e.hierarchy
+                    );
+                }
+            }
+            for query in [
+                "/system/resource",
+                "/interface",
+                "/ip/address",
+                "/ip/route",
+                "/ip/firewall/filter",
+                "/ip/dhcp-server/lease",
+                "/queue/simple",
+                "/simple/queue",
+                "/queue/tree",
+                "/system/package",
+                "/system/routerboard",
+                "/log",
+                "/file",
+                "/interface/wifi/capsman",
+                "/interface/wireless",
+                "/caps-man/manager",
+                "/routing/bgp/peer",
+                "/routing/bgp/session",
+            ] {
+                let inv = rustbox_protocol::domain::inventory(&multiplexer, &[query]);
+                println!(
+                    "ROS6 inventory {query} supported={} handler={:?}",
+                    inv[0].supported, inv[0].handler
+                );
+            }
+            match rustbox_protocol::domain::list_domain_records(
+                &multiplexer,
+                &rustbox_protocol::domain::ReadQuery::new("/system/resource"),
+            )
+            .await
+            {
+                Ok(r) => println!(
+                    "ROS6 resource records={} status={:?} sample={:?}",
+                    r.records.len(),
+                    r.status,
+                    r.records.first().map(|rec| rec.attributes.clone())
+                ),
+                Err(err) => println!("ROS6 resource list_error={err}"),
+            }
+            match rustbox_protocol::domain::list_domain_records(
+                &multiplexer,
+                &rustbox_protocol::domain::ReadQuery::new("/interface"),
+            )
+            .await
+            {
+                Ok(r) => println!(
+                    "ROS6 interfaces records={} status={:?} types={:?}",
+                    r.records.len(),
+                    r.status,
+                    r.records
+                        .iter()
+                        .map(|rec| rec.value("type"))
+                        .collect::<Vec<_>>()
+                ),
+                Err(err) => println!("ROS6 interfaces list_error={err}"),
+            }
+            // Queue candidate schemas + listings (simple vs generic).
+            for label in ["/simple/queue", "/queue-list/simple/queue", "/queue"] {
+                match catalog.get_exact(label) {
+                    Some(e) => {
+                        let mut names: Vec<String> =
+                            e.fields.values().map(|d| d.name.clone()).collect();
+                        names.sort();
+                        println!(
+                            "ROS6 schema {label} handler={:?} hierarchy={:?} fields={names:?}",
+                            e.sys_to, e.hierarchy
+                        );
+                    }
+                    None => println!("ROS6 schema {label} MISSING"),
+                }
+            }
+            for path in [
+                "/simple/queue",
+                "/queue-list/simple/queue",
+                "/ip/address",
+                "/ip/route",
+                "/system/routerboard",
+                "/ip/dhcp-server/lease",
+            ] {
+                match rustbox_protocol::domain::list_domain_records(
+                    &multiplexer,
+                    &rustbox_protocol::domain::ReadQuery::new(path),
+                )
+                .await
+                {
+                    Ok(r) => println!(
+                        "ROS6 list {path} handler={:?} records={} status={:?}",
+                        r.handler,
+                        r.records.len(),
+                        r.status
+                    ),
+                    Err(err) => println!("ROS6 list {path} error={err}"),
+                }
+            }
+            for path in catalog.paths() {
+                let lp = path.to_ascii_lowercase();
+                if lp.contains("dhcp") || lp.contains("bgp") {
+                    let e = catalog.get(&path).unwrap();
+                    println!(
+                        "ROS6 cand2 {path} handler={:?} hierarchy={:?}",
+                        e.sys_to, e.hierarchy
+                    );
+                }
+            }
+            // M24 remaining-coverage probes: DNS, bridge ports,
+            // IPv6, OSPF, legacy CAPsMAN.
+            for path in catalog.paths() {
+                let lp = path.to_ascii_lowercase();
+                if lp.contains("dns")
+                    || lp.contains("bridge")
+                    || lp.contains("ipv6")
+                    || lp.contains("ospf")
+                    || lp.contains("caps")
+                {
+                    let e = catalog.get(&path).unwrap();
+                    println!(
+                        "ROS6 cand3 {path} handler={:?} hierarchy={:?}",
+                        e.sys_to, e.hierarchy
+                    );
+                }
+            }
+            for query in [
+                "/dns/static/entry",
+                "/interface/bridge/port",
+                "/ipv6/address",
+                "/ipv6/neighbor",
+                "/ipv6/route",
+                "/routing/ospf/instance",
+                "/routing/ospf/area",
+                "/routing/ospf/neighbor",
+                "/caps-man/manager",
+                "/caps-man/radio",
+                "/caps-man/provisioning",
+                "/caps-man/registration-table",
+                "/interface/wireless",
+            ] {
+                let inv = rustbox_protocol::domain::inventory(&multiplexer, &[query]);
+                println!(
+                    "ROS6 inventory2 {query} supported={} handler={:?}",
+                    inv[0].supported, inv[0].handler
+                );
+                match rustbox_protocol::domain::list_domain_records(
+                    &multiplexer,
+                    &rustbox_protocol::domain::ReadQuery::new(query),
+                )
+                .await
+                {
+                    Ok(r) => println!(
+                        "ROS6 list2 {query} handler={:?} records={} status={:?}",
+                        r.handler,
+                        r.records.len(),
+                        r.status
+                    ),
+                    Err(err) => println!("ROS6 list2 {query} error={err}"),
+                }
+            }
+        }
+        Ok(Err(err)) => println!("ROS6 catalog refresh failed: {err}"),
+        Err(_) => println!("ROS6 catalog refresh timed out"),
+    }
+    // API transport independent probe.
+    if let Some(api) = connect_api_try(&api_address()).await {
+        println!("ROS6 api connected");
+        for (label, words) in [
+            (
+                "resource",
+                vec![
+                    b"/system/resource/print".to_vec(),
+                    b"=.proplist=version,architecture,board-name,uptime".to_vec(),
+                ],
+            ),
+            (
+                "interface",
+                vec![
+                    b"/interface/print".to_vec(),
+                    b"=.proplist=.id,name,type,mac-address".to_vec(),
+                ],
+            ),
+            (
+                "queue-simple",
+                vec![
+                    b"/queue/simple/print".to_vec(),
+                    b"=.proplist=.id,name,target,max-limit,disabled".to_vec(),
+                ],
+            ),
+            (
+                "package",
+                vec![
+                    b"/system/package/print".to_vec(),
+                    b"=.proplist=.id,name,version".to_vec(),
+                ],
+            ),
+            (
+                "log",
+                vec![
+                    b"/log/print".to_vec(),
+                    b"=.proplist=time,topics,message".to_vec(),
+                ],
+            ),
+            (
+                "file",
+                vec![
+                    b"/file/print".to_vec(),
+                    b"=.proplist=.id,name,type,size".to_vec(),
+                ],
+            ),
+            (
+                "dns-static",
+                vec![
+                    b"/ip/dns/static/print".to_vec(),
+                    b"=.proplist=.id,name,address".to_vec(),
+                ],
+            ),
+            (
+                "bridge-port",
+                vec![
+                    b"/interface/bridge/port/print".to_vec(),
+                    b"=.proplist=.id,interface,bridge".to_vec(),
+                ],
+            ),
+            (
+                "ipv6-address",
+                vec![
+                    b"/ipv6/address/print".to_vec(),
+                    b"=.proplist=.id,address,interface".to_vec(),
+                ],
+            ),
+            (
+                "ospf-instance",
+                vec![
+                    b"/routing/ospf/instance/print".to_vec(),
+                    b"=.proplist=.id,name,router-id".to_vec(),
+                ],
+            ),
+            (
+                "capsman-manager",
+                vec![
+                    b"/caps-man/manager/print".to_vec(),
+                    b"=.proplist=enabled".to_vec(),
+                ],
+            ),
+        ] {
+            match collect(&api, words).await {
+                Ok(rows) => println!(
+                    "ROS6 api {label} records={} first={:?}",
+                    rows.len(),
+                    rows.first()
+                ),
+                Err(err) => println!("ROS6 api {label} error={err}"),
+            }
+        }
+    } else {
+        println!("ROS6 api connect failed");
+    }
+}
+
 async fn connect_api(address: &str) -> RouterOsSession {
     connect_api_try(address)
         .await

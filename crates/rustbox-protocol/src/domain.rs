@@ -502,12 +502,42 @@ fn queue_entry(catalog: &JgCatalog, path: &str) -> Option<JgEntry> {
     if path.trim_end_matches('/') != "/queue/simple" {
         return None;
     }
-    let entry = catalog.get_exact("/simple/queue")?;
-    if entry.sys_to == [20, 9]
+    // v7 label wins when present; v6 catalogs carry the same
+    // [20,9] simple-queue window under the hierarchy-qualified
+    // label (the plain /simple/queue label there is the
+    // RouterOS-Info-wrapped [103,79,20,9] entry). Both forms
+    // require the plain handler + Queue List hierarchy.
+    for label in ["/simple/queue", "/queue-list/simple/queue"] {
+        if let Some(entry) = catalog.get_exact(label) {
+            if entry.sys_to == [20, 9]
+                && entry
+                    .hierarchy
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case("queue list"))
+            {
+                return Some(entry.clone());
+            }
+        }
+    }
+    None
+}
+
+/// DHCP lease alias from catalog metadata (both generations).
+///
+/// Label `/dhcp/lease` handler `[23,1]` under `DHCP Server` is
+/// identical on RouterOS 6.49 and 7.20 catalogs (live-verified);
+/// strict resolution of `/ip/dhcp-server/lease` ties on v6, so
+/// resolve only on label + observed handler + exact hierarchy.
+fn dhcp_lease_entry(catalog: &JgCatalog, path: &str) -> Option<JgEntry> {
+    if path.trim_end_matches('/') != "/ip/dhcp-server/lease" {
+        return None;
+    }
+    let entry = catalog.get_exact("/dhcp/lease")?;
+    if entry.sys_to == [23, 1]
         && entry
             .hierarchy
             .iter()
-            .any(|item| item.eq_ignore_ascii_case("queue list"))
+            .any(|item| item.eq_ignore_ascii_case("dhcp server"))
     {
         Some(entry.clone())
     } else {
@@ -533,7 +563,8 @@ fn queue_entry(catalog: &JgCatalog, path: &str) -> Option<JgEntry> {
 /// | /routing/bgp/connection | /bgp/connection | [44,34] | BGP | CHR 1 Complete |
 /// | /routing/ospf/instance | /ospf/instance | [44,109] | OSPF | CHR 1 Complete |
 /// | /log | /log/entry | [3,4] | Log | CHR 4-page Complete |
-/// | /queue/simple | /simple/queue | [20,9] | Queue List | CHR 0 Complete |
+/// | /queue/simple | /simple/queue (v7) or /queue-list/simple/queue (v6) | [20,9] | Queue List | CHR 0 Complete both |
+/// | /ip/dhcp-server/lease | /dhcp/lease | [23,1] | DHCP Server | CHR6+7 same label/handler |
 ///
 /// Decoys: BTest Sessions [29,1], Web Proxy Connections [96,1],
 /// BGP Instances [44,48], Logging Actions [3,1], LDP Accept Filter
@@ -543,6 +574,7 @@ fn verified_catalog_alias(catalog: &JgCatalog, path: &str) -> Option<JgEntry> {
         .or_else(|| firewall_entry(catalog, path))
         .or_else(|| routing_entry(catalog, path))
         .or_else(|| queue_entry(catalog, path))
+        .or_else(|| dhcp_lease_entry(catalog, path))
 }
 
 /// List typed records for one catalog path via native read-only JG
@@ -1917,6 +1949,50 @@ mod tests {
         let mut wrong_hierarchy = JgCatalog::new();
         wrong_hierarchy.insert_entry("/simple/queue", entry(&[20, 9], &["QoS"]));
         assert!(verified_catalog_alias(&wrong_hierarchy, "/queue/simple").is_none());
+        // v6 form: plain label is RouterOS-Info-wrapped [103,79,20,9]
+        // (rejected above by handler), qualified label carries [20,9].
+        let mut v6 = JgCatalog::new();
+        v6.insert_entry(
+            "/simple/queue",
+            entry(&[103, 79, 20, 9], &["RouterOS Info"]),
+        );
+        v6.insert_entry("/queue-list/simple/queue", entry(&[20, 9], &["Queue List"]));
+        let resolved = verified_catalog_alias(&v6, "/queue/simple").unwrap();
+        assert_eq!(
+            resolved.sys_to,
+            vec![20, 9],
+            "v6 qualified label must resolve"
+        );
+    }
+
+    #[test]
+    fn dhcp_lease_alias_requires_lease_evidence() {
+        fn entry(sys_to: &[u32], hierarchy: &[&str]) -> JgEntry {
+            JgEntry {
+                sys_to: sys_to.to_vec(),
+                fields: HashMap::new(),
+                reverse_fields: HashMap::new(),
+                nameval: None,
+                autorefresh: None,
+                alternates: Vec::new(),
+                conditions: HashMap::new(),
+                hierarchy: hierarchy.iter().map(|s| (*s).to_string()).collect(),
+                source: String::new(),
+                nameval_expr: None,
+                type_value: None,
+                type_labels: Vec::new(),
+            }
+        }
+        let mut catalog = JgCatalog::new();
+        catalog.insert_entry("/dhcp/lease", entry(&[23, 1], &["DHCP Server"]));
+        let resolved = verified_catalog_alias(&catalog, "/ip/dhcp-server/lease").unwrap();
+        assert_eq!(resolved.sys_to, vec![23, 1]);
+        let mut wrong_handler = JgCatalog::new();
+        wrong_handler.insert_entry("/dhcp/lease", entry(&[23, 2], &["DHCP Server"]));
+        assert!(verified_catalog_alias(&wrong_handler, "/ip/dhcp-server/lease").is_none());
+        let mut wrong_hierarchy = JgCatalog::new();
+        wrong_hierarchy.insert_entry("/dhcp/lease", entry(&[23, 1], &["DHCPv6 Server"]));
+        assert!(verified_catalog_alias(&wrong_hierarchy, "/ip/dhcp-server/lease").is_none());
     }
 
     #[test]

@@ -1,20 +1,29 @@
-# Maintainer: RustBox maintainers <maintainers@rustbox.invalid>
+# Maintainer: RustBox maintainers
 pkgname=rustbox
-# Arch pkgver cannot contain '-'; 0.2.0.pre.2 maps to the
-# SemVer prerelease tag v0.2.0-pre.2 (RustBox 0.2.0 Pre-release 2).
-pkgver=0.2.0.pre.2
+# Arch pkgver cannot contain '-'; 0.2.0.pre.3 maps to the
+# SemVer prerelease tag v0.2.0-pre.3 (RustBox 0.2.0 Pre-release 3).
+pkgver=0.2.0.pre.3
 pkgrel=1
 pkgdesc="Native Winbox-style MikroTik RouterOS management client"
 arch=('x86_64' 'aarch64')
-url="https://example.invalid/rustbox"
+url="https://github.com/afrizal1211/Rustbox"
 license=('MIT')
-depends=('glibc' 'gcc-libs')
-makedepends=('cargo' 'rust')
+# winit/xkbcommon dlopen the X11 libraries at runtime (not linked).
+depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon-x11')
+makedepends=('cargo' 'rust' 'pkgconf')
+# Local snapshot semantics: this tarball is the deterministic
+# pre-tag snapshot of the current worktree (top dir rustbox-$pkgver/).
+# After an authorized v0.2.0-pre.3 tag is pushed, replace source with
+# that tag's GitHub archive URL and its real sha256.
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('f9cf360062fd055fcbf7cbb3d37775b6ba455d98029ba7a98ca35852db5a0790')
 
 build() {
     cd "$srcdir/rustbox-$pkgver"
+    # Vendored libdbus (via keyring/libdbus-sys) is compiled by cc
+    # from $CFLAGS. Arch's default -flto=auto yields slim LTO objects
+    # that the Rust/lld link cannot resolve (undefined dbus_*).
+    export CFLAGS="${CFLAGS//-flto=auto/} -ffat-lto-objects"
     cargo build --release --locked
 }
 
@@ -27,4 +36,6 @@ package() {
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/rustbox.svg"
     install -Dm755 packaging/setup-l2-caps.sh \
         "$pkgdir/usr/share/rustbox/setup-l2-caps.sh"
+    install -Dm644 LICENSE \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

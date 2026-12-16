@@ -1466,7 +1466,7 @@ impl JgCatalog {
         out
     }
 
-    /// Decode `RBJG1` through `RBJG4`, rejecting truncation and
+    /// Decode `RBJG1` through `RBJG6`, rejecting truncation and
     /// oversized counts. RBJG2 index-label lists become array-form
     /// static variants (`Number(index)`); RBJG1 fields are name-only.
     pub fn decode(data: &[u8]) -> Result<Self, JgError> {
@@ -5085,21 +5085,33 @@ impl M2Multiplexer {
         let mut total_bytes = 0usize;
         let mut bundles: Vec<Vec<JgParsedEntry>> = Vec::new();
         let mut item_bundles: Vec<Vec<JgQuickSetItem>> = Vec::new();
-        for plugin in &plugins {
-            // Catalog entries come only from `.jg` bundles; icon assets
-            // are not handler schemas.
-            if !plugin.unique.to_ascii_lowercase().ends_with(".jg") {
+        // Download bundles concurrently in bounded batches: mproxy
+        // handles are independent and the multiplexer correlates
+        // replies by request id. Sequential download measured
+        // ~47-53 s cold (both generations), exceeding the backend
+        // catalog timeout on every cold connect. Decode/merge
+        // below stays sequential in plugin order, so the merged
+        // catalog is identical.
+        let jg_plugins: Vec<&JgPlugin> = plugins
+            .iter()
+            .filter(|plugin| plugin.unique.to_ascii_lowercase().ends_with(".jg"))
+            .collect();
+        let mut downloaded: Vec<Option<Vec<u8>>> = Vec::with_capacity(jg_plugins.len());
+        for chunk in jg_plugins.chunks(4) {
+            let results = futures::future::join_all(
+                chunk
+                    .iter()
+                    .map(|plugin| self.jg_bundle_raw(&plugin.unique)),
+            )
+            .await;
+            downloaded.extend(results.into_iter().map(|r| r.ok()));
+        }
+        for (plugin, raw_opt) in jg_plugins.iter().zip(downloaded.iter()) {
+            let Some(raw) = raw_opt else {
                 continue;
-            }
-            let raw = match self.jg_bundle_raw(&plugin.unique).await {
-                Ok(raw) => {
-                    report.opened += 1;
-                    raw
-                }
-                Err(_) => {
-                    continue;
-                }
             };
+            report.opened += 1;
+            let raw = raw.clone();
             total_bytes += raw.len();
             if total_bytes > MPROXY_MAX_REFRESH {
                 break;

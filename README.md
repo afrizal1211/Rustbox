@@ -667,6 +667,144 @@ roughly ten seconds.
     default audit: remaining `parse_bool` projections are fed
     by explicit API proplists (real values) or documented
     above. Physical wireless hardware remains unavailable.
+  - RouterOS 6.49.24 live compatibility and cache isolation
+    (Milestone 23):
+  - Verified external M22 backup created before any M23 edit
+    (archive with `.git`, index, tracked/modified/untracked
+    files; extraction re-verified branch/HEAD/status/hashes).
+  - Official RouterOS 6.49.24 CHR downloaded from mikrotik.com
+    (SHA-256 verified against the official sidecar) and booted
+    in an isolated QEMU lab. Native Winbox EC-SRP5 auth works
+    on 6.49.24; JG catalog downloads (379 entries vs 368 on
+    7.20.8); RouterOS API works fully. Version-aware fixes
+    from live evidence: catalog caches are now scoped per
+    RouterOS generation (v6/v7 files, detected before load —
+    previously a foreign-generation cache would seed the
+    session and skip refresh); Simple Queue alias also
+    accepts the v6 qualified label `[20,9]`; DHCP lease alias
+    (`/dhcp/lease` `[23,1]`) covers the v6 strict tie. Legacy
+    CAPsMAN `[88,*]`, BGP peer `[44,102]`, and RouterBOARD
+    `[61,1]` (1 Complete record live) confirmed on 6.49.24.
+    RouterOS 7.20.8 regression remains clean. Windows MSVC
+    target check is blocked by the missing MSVC toolchain in
+    this environment (gnu target remains the validated path);
+    physical wireless/RouterBOARD device validation remains
+    unavailable.
+  - ROS 6 coverage completion and connection-lifecycle fixes
+    (Milestone 24):
+  - Verified external M23 backup created before any M24 edit
+    (archive with `.git`, index, tracked/modified/untracked
+    files; extraction re-verified branch/HEAD/status/hashes).
+  - Measured root cause of prolonged post-login loading on
+    both generations: the word-query version detection with
+    an empty catalog falls into a ~22 s mepty path returning
+    empty, then sequential bundle download takes 47–53 s
+    (exceeding the old 30 s backend cap → timeout + fallback).
+    Fixes: bundle downloads now run 4-way concurrent
+    (identical merged catalog; 52.6 s → 20.4 s on 6.49.24,
+    46.9 s → 22.4 s on 7.20.8, 3 cycles each); version is
+    detected typed-first against a generation-validated
+    scoped cache (mismatch discarded), word query only as
+    fallback (5 s cap), re-detected after fresh fetch; the
+    connect task is tracked in the tab JoinSet so Disconnect
+    cancels in-flight work; stage toasts surface progress.
+    Unknown generation never reuses any cached catalog.
+  - ROS 6.49.24 remaining probes live: DNS static `[14,3]`,
+    Bridge Port `[16,2]`, OSPF instance `[44,120]` (1 record)/
+    area `[44,122]` (1)/neighbor `[44,125]`, legacy CAPsMAN
+    manager `[88,155]` (1)/radio `[88,159]`/provisioning
+    `[88,154]` all Complete; IPv6 neighbor honestly
+    unsupported; API traps on `/ipv6/address` prefix while
+    native resolves — documented, no fabricated mapping.
+  - Windows clean-machine and MSVC acceptance remain
+    outstanding (no Windows/MSVC environment here); Linux
+    package layout simulated and launch-verified, `makepkg`
+    itself unavailable. No new release published in M24.
+  - Release-candidate preparation (Milestone 25, multi-agent):
+  - Source reconciliation: the M23-named backup holds
+    intermediate M23 state (6 modified files), not a clean
+    tree — the clean pre-M23 baseline is the M22 backup. A
+    fresh complete M24 backup
+    (`../RustBox-M24-Backup-20261217-001251`, extraction-
+    verified) now captures the full M23+M24 state, which
+    remains uncommitted on `release/v0.2.0-pre.1`.
+  - Six parallel agent workstreams (provenance, lifecycle/
+    MDI, ROS 6 coverage, Windows, Linux packaging, QA audit)
+    integrated by the coordinator. Fixes: an `Authenticating…`
+    connect stage; the empty-catalog word-query version
+    fallback (22 s/empty measured) is skipped on cold
+    connects — post-fetch typed detection still fixes the
+    generation and scoped cache; WireGuard secrets are now
+    scrubbed from typed *interface* records too (ingestion +
+    central inspector scrub), closing a peer-only gap; the
+    L2 setup script's default binary name corrected to
+    `target/release/rustbox`.
+  - Lifecycle re-measured over 6 sequential cycles per
+    generation: cold catalog median 20.4 s on 6.49.24 /
+    22.4 s on 7.20.8, login ≈0.4–0.5 s, close 2–3 ms, API
+    ≤74 ms. ROS 6 and ROS 7 live regressions pass unchanged;
+    ROS 6 IPv6 address/route handler hits are documented as
+    unverified (Info-wrapped IPv4-identical handlers), and
+    the published pre.2 Windows artifact was re-verified by
+    SHA-256 + PE import scan (no Packet/wpcap).
+  - Still blocked, honestly: clean-Windows launch, MSVC
+    build, real `makepkg` assembly (no Arch host), physical
+    wave2/RouterBOARD validation, GUI-level lifecycle smoke.
+    A `0.2.0-pre.3` publication requires a separate
+    authorization (commit + version bump first); M25 itself
+    publishes nothing.
+  - Bazzite packaging + platform acceptance (Milestone 26):
+  - Verified M25 backup created before edits
+    (`../RustBox-M25-Backup-20261217-005317`, extraction-
+    verified). Real Arch packaging on the Bazzite host via a
+    dedicated Distrobox (`rustbox-arch-build`, official
+    Arch image): deterministic source snapshot with a real
+    SHA-256, `makepkg` build/install/launch/remove cycle
+    passed inside the container (zero Bazzite host changes).
+    Two evidence-driven fixes landed in the PKGBUILD: Arch
+    CFLAGS are stripped of `-flto=auto` (the keyring vendored
+    libdbus objects otherwise fail the Rust link), and the
+    runtime `depends` now declare the X11 libraries winit
+    dlopens (`libx11`, `libxcursor`, `libxi`,
+    `libxkbcommon-x11`), proven by staged launch failures.
+    The portable Linux binary also launches on the Bazzite
+    KDE/Wayland desktop host; portable tar.gz remains the
+    recommended Bazzite install path, Flatpak/AppImage are
+    deferred (sandboxing vs raw-socket L2 needs).
+  - Desktop reliability: 30 s timeouts now bound every
+    connect/login path (API supervisor, RoMON gateway,
+    Winbox TCP + login) instead of an indefinite
+    "Connecting…" on silent peers; a RoMON failure path that
+    left the discovery spinner/button stuck until restart
+    is fixed; IPv6 address rows are family-filtered so ROS 6
+    Info-wrapped IPv4 rows cannot render as IPv6. Windows
+    CI no longer installs the Npcap SDK (nothing links it),
+    and the Windows zip contents are completed
+    (README/LICENSE included). Clean-Windows launch and
+    MSVC build remain not performed (no Windows/MSVC
+    environment); the GNU Windows exe is PE-verified only.
+  - ROS 6.49.24 and ROS 7.20.8 live regressions pass
+    unchanged (catalogs 379/368). A draft
+    `RELEASE_NOTES_v0.2.0-pre.3.md` is prepared; publication
+    still requires separate authorization (commit + version
+    bump). M26 publishes nothing.
+  - Release finalization (Milestone 27):
+  - Verified M26 backup created before edits
+    (`../RustBox-M26-Backup-20261217-014547`, extraction-
+    verified including the untracked release notes).
+  - Version reconciled to `0.2.0-pre.3` from the single
+    authoritative workspace declaration (`Cargo.toml`; every
+    crate inherits it), with the lockfile, PKGBUILD `pkgver`
+    (`0.2.0.pre.3`) and Windows README updated. Historical
+    pre.2 references in changelog-style docs are intentional.
+  - Release artifacts rebuilt from the final source state:
+    deterministic source snapshot (stable top dir,
+    normalized ownership, fixed timestamp), real PKGBUILD
+    SHA-256, Arch package via `makepkg` in the Arch
+    Distrobox, GNU Windows executable, Linux portable
+    tarball, and a complete `SHA256SUMS`. Remote tag-source
+    verification stays pending until an authorized tag
+    exists. M27 publishes nothing.
   - Queue FE-flag semantics, dual-transport verification and
     release-candidate hardening (Milestone 21):
   - Verified external M20 backup created before any M21 edit

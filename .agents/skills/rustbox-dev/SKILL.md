@@ -1073,6 +1073,267 @@ with `\;` escapes and `.id` keys preserved.
     package assembly NOT executed in this env. Blocked only
     by hardware: wave2 AP non-empty + RouterBOARD device
     values. Not a stable-1.0 claim.
+- RouterOS 6.49.24 live compatibility (Milestone 23):
+  - Backup verified before edits:
+    `../RustBox-M22-Backup-20261216-231356/repository_snapshot.tar`
+    (173 MB, SHA-256 in its `SHA256SUMS`); extraction:
+    branch/HEAD/status identical, 76 tracked hashes OK.
+  - CHR image: https://download.mikrotik.com/routeros/6.49.24/
+    chr-6.49.24.img.zip (34,261,476 B) + .sha256 sidecar;
+    official==local c3473e12fb3d30de32dea62a8741fbc5d316392db
+    7728c0003be70c64e2f553a OK. RAW img extracted, converted
+    to qcow2 working copy /tmp/opencode/ros6 (original kept).
+    QEMU: 512MB/2vCPU, e1000 user-net 18291/18728, serial log.
+    Runtime: 6.49.24 (long-term) x86_64 CHR.
+  - Native Winbox on 6.49: EC-SRP5 auth OK (encrypted), JG
+    catalog 379 entries (v7: 368), resource/interface Complete
+    listings. No crypto changes needed.
+  - v6 catalog divergences (live): RouterOS-Info-wrapped
+    handlers [103,79,...] alongside plain ones; /ip/route
+    [103,79,44,1] (v7 anchor [44,21]); legacy CAPsMAN /caps/*
+    [88,*] + /caps-man/manager [88,155]; BGP peer [44,102]
+    (session label decoy [29,1] also present — UI version-
+    gates to peer path); packages [24,23] same; RouterBOARD
+    listing handler [61,1] 1 Complete (typed path works on
+    v6; field semantics still device-unverified); firewall
+    filter [20,3] via existing alias chain; /log [3,4] same.
+  - Queue: /simple/queue [103,79,20,9] (Info) and
+    /queue-list/simple/queue [20,9] (plain) carry IDENTICAL
+    simple schemas (target/upload/download splits; Info adds
+    `device`); both list Complete-empty. queue_entry now
+    accepts either label with plain [20,9] + Queue List
+    (v7 label first). Strict("/queue/simple")=[20,12] on both
+    generations — alias remains required.
+  - DHCP lease: label /dhcp/lease [23,1] "DHCP Server" is
+    IDENTICAL on 6.49.24 and 7.20.8 catalogs; v6 strict tied
+    (None) → new dhcp_lease_entry alias (11th verified).
+  - Cache isolation FIX: single jg-catalog.bin + skip-refresh
+    on cache hit allowed cross-generation seeding. Now:
+    version detected via /system/resource BEFORE cache load;
+    CatalogCache::for_version_suffix(v6|v7|current) files;
+    RBJG formats unchanged. Storage round-trip test added.
+  - API on 6.49: resource/interface/queue/package(13)/log(5)/
+    file all live OK via word queries (independent transport).
+  - Windows: pre.2 gnu artifact PE-verified (M22); MSVC target
+    check blocked here (ring needs MSVC tools) — documented.
+    No clean-Windows launch test available in this env.
+  - Coverage matrix v6: typed OK if catalog present:
+    system/interface/ip/arp/firewall(3,5,7,35 via alias
+    chain inventory)/dhcp(lease alias)/dns(? not probed)/
+    bridge-ports(?)/files/log/queues(alias)/packages/
+    routerboard([61,1])/routing peer+ospf(?)/ipv6(?);
+    wave2 WiFi/CapsMAN [138,*] ABSENT on v6 → legacy /caps-man
+    word classification path (existing) + typed /caps/*
+    handlers exist but no UI mapping added (deferred);
+    WireGuard: no wg typevalue evidence on CHR (0 ifaces).
+    Not-supported features must not render as empty success:
+    typed listings return Unsupported honestly.
+- ROS6 coverage completion + lifecycle fixes (Milestone 24):
+  - Backup verified before edits:
+    `../RustBox-M23-Backup-20261216-233900/repository_snapshot.tar`
+    (173 MB, SHA-256 in its `SHA256SUMS`); extraction:
+    branch/HEAD/status identical, 76 tracked hashes OK.
+  - Lifecycle measurements (3 sequential cycles each, correct
+    credentials, no auth floods): ROS6 login 391-442ms,
+    word-version-query 22.0s EMPTY both generations (empty
+    catalog → mepty slow path), catalog cold 52.6s→20.4s
+    (parallel) ROS6 / 46.9s→22.4s ROS7, cache roundtrip
+    33-62ms, close 2-3ms, API total 30-81ms. Product impact
+    pre-fix: 5s detect timeout + 30s catalog timeout on
+    EVERY cold connect (v6 always; v7 via M23 reorder).
+  - Fixes: (1) refresh_jg_catalog downloads bundles 4-way
+    concurrent via futures::join_all (futures already in
+    lockfile), decode/merge sequential in plugin order →
+    identical catalog; backend catalog timeout 30s→60s.
+    (2) Detection: try v6/v7 scoped caches with typed
+    /system/resource listing; generation mismatch discards
+    cache unread-for-management; word query (5s cap) only if
+    no cache validates; fresh fetch then typed re-detect;
+    save scoped by detected generation; Unknown → no load,
+    toast, fetch fresh, save current.* only. (3) connect_
+    winbox now spawns onto the tab JoinSet (spawn_on) —
+    Disconnect abort_all cancels in-flight connect/catalog.
+    Connect-API path unaffected (supervisor-owned).
+    (4) Stage toasts: Authenticated→detecting version,
+    Loading JG catalog.
+  - ROS6 probes (live): DNS static [14,3] 0 Complete;
+    bridge/port [16,2] 0 Complete; ipv6/address
+    [103,79,20,1] 0 Complete, neighbor UNSUPPORTED (honest),
+    route [103,79,44,1] 0 Complete (rtype semantics on v6
+    unverified — no records); OSPF instance [44,120] 1,
+    area [44,122] 1, neighbor [44,125] 0 Complete (v7
+    handlers differ — strict suffix resolves, no alias);
+    legacy CAPsMAN manager [88,155] 1, radio [88,159] 0,
+    provisioning [88,154] 0 Complete; registration-table
+    unsupported (candidate /caps/ap/client [88,156] not
+    mapped — UI legacy word path unchanged). API traps
+    /ipv6/address prefix on stock CHR6 (native resolves).
+  - Windows: NO clean-Windows or MSVC environment here;
+    gnu check passes, PE imports clean (M22). Acceptance
+    testing remains outstanding — do not claim it done.
+  - Linux package: makepkg unavailable; PKGBUILD package()
+    layout simulated manually (usr/bin + desktop + icon +
+    setup script staged, binary launches headless) —
+    partial validation only, package not assembled.
+- Release candidate preparation (Milestone 25, multi-agent):
+  - Source reconciliation correction: the M23-named backup
+    (`RustBox-M23-Backup-20261216-233900`) is NOT clean — it
+    holds intermediate M23 state (6 modified files, taken
+    after M23 edits, before M24 edits). Clean pre-M23
+    baseline is the M22 backup. All M23+M24 changes remain
+    uncommitted on `release/v0.2.0-pre.1` @ `f69288a`.
+  - Fresh complete M24 backup verified before M25 edits:
+    `../RustBox-M24-Backup-20261217-001251/repository_snapshot.tar`
+    (173 MB, SHA-256 `06423629…d21`); extraction identical
+    branch/HEAD/status, 76 tracked hashes OK.
+  - Six parallel subagent workstreams (A provenance, B
+    lifecycle/MDI, C ROS6 coverage, D Windows, E Linux
+    packaging, F cross-version QA) with disjoint ownership;
+    B/C/F first attempts hit the free-tier usage limit and
+    produced no edits (verified by hashes) — retries
+    succeeded. Coordinator sequentialized VM probes + Cargo.
+  - Integration fixes (coordinator): (1) connect flow gains
+    an `Authenticating…` stage toast before login; the
+    word-query version fallback now runs only with a
+    non-empty catalog (empty-catalog word query measured
+    22.0 s/empty on both generations; post-fetch typed
+    re-detect still fixes generation + scoped cache suffix,
+    saving the capped 5 s on every cold first-connect).
+    (2) Security: typed WireGuard *interface* records are
+    now scrubbed at backend ingestion (peer records already
+    were) and `record_inspector_typed` centrally scrubs a
+    clone before rendering — private-key/preshared-key/
+    client-config can no longer reach any typed inspector.
+    (3) `packaging/setup-l2-caps.sh` default binary corrected
+    `target/release/rustbox-ui` → `target/release/rustbox`
+    (PKGBUILD ships the script; no-arg invocation failed).
+    (4) Stale RBJG decode doc comment RBJG1–RBJG4 → RBJG6.
+  - Lifecycle re-measured (6 sequential cycles per
+    generation = 2 passes × 3): ROS6 catalog median 20.4 s
+    (max 20.6 s), login 373–413 ms, close 3 ms, API total
+    ≤74 ms; ROS7 catalog median 22.4 s (max 22.5 s), login
+    484–512 ms, close 2 ms, API total ≤51 ms. Probe-level
+    word-version still 22.0 s empty (test measures raw
+    stage; product now skips it on empty catalog).
+  - ROS6 rerun identical to M24 (catalog 379; DNS/Bridge/
+    OSPF/legacy-CAPsMAN Complete; IPv6 neighbor +
+    registration unsupported). Agent C downgrade retained:
+    ROS6 `/ipv6/address|route` hits Info-wrapped
+    `[103,79,…]` handlers identical to IPv4 — likely strict
+    segment-match, NOT claimed as IPv6 coverage; rtype
+    semantics unverified (0 records). ROS7 regression exit 0
+    (catalog 368; IPv6 address `[20,37]` 6 records distinct
+    from ROS6 wrapped form).
+  - Windows (Agent D, actual published pre.2 artifact):
+    zip re-downloaded, SHA-256 `8475bc8f…dd9` matches GitHub
+    digest + SHA256SUMS; PE imports = 25 system DLLs, Packet/
+    wpcap absent, delay-load empty. Clean-Windows launch +
+    MSVC build still blocked (no Windows host, no cl.exe) —
+    PE evidence is not launch acceptance.
+  - Linux (Agent E): `makepkg`/`pacman` absent on this
+    Bazzite host — Arch assembly BLOCKED, not claimed.
+    PKGBUILD static checks pass; `url=example.invalid` +
+    `sha256sums=SKIP` placeholders must be resolved at
+    release time. Linux keeps `packet` feature (verified).
+  - Release audit (Agent F): pre.2 carries duplicate
+    differently-sized assets under two naming schemes
+    (`RustBox-*` canonical vs `rustbox-*`) — pre.3 must ship
+    canonical names only. Verdict: **Blocked as-is**
+    (uncommitted changes, version still 0.2.0-pre.2);
+    becomes Ready-with-limitations after an authorized
+    commit + version bump. No commit/tag/publish in M25.
+- Bazzite packaging + platform acceptance (Milestone 26):
+  - M25 backup verified before edits:
+    `../RustBox-M25-Backup-20261217-005317/repository_snapshot.tar`
+    (173 MB, SHA-256 `4677eb3b…bc7`); extraction identical,
+    76 tracked hashes OK, 12 modified files = M25 state.
+  - Five parallel agents (A packaging, B Windows, C lifecycle,
+    D ROS6/7 prep, E QA) + 2 verifiers; C hit usage limit
+    mid-work after landing its edits (coordinator verified
+    via diff vs M25 backup, then C resumed for report).
+  - Arch packaging REAL: `rustbox-arch-build` Distrobox
+    (docker.io/library/archlinux) created on Bazzite host
+    (zero host changes, no rpm-ostree layering). Deterministic
+    snapshot (sorted, owner/group 0, HEAD mtime) +
+    `makepkg --verifysource` passed; two evidence-driven
+    PKGBUILD fixes: strip Arch `-flto=auto` in build()
+    (vendored libdbus slim-LTO objects unlinkable by
+    Rust/lld) and depends += libx11/libxcursor/libxi/
+    libxkbcommon-x11 (winit dlopen names proven by staged
+    launch failures). Package built, installed (dep-pull
+    proven), launched alive-124 in container, removed clean.
+    Tracked PKGBUILD: real URL, real SHA-256, LICENSE
+    installed, no example.invalid/SKIP/.invalid. Local
+    snapshot semantics documented in PKGBUILD (post-tag:
+    switch source to v0.2.0-pre.3 GitHub archive + real sha).
+    Coordinator rebuilt snapshot+package from final M26
+    worktree (tarball-internal PKGBUILD sha line necessarily
+    one generation behind; external PKGBUILD authoritative).
+  - Bazzite native: portable binary alive-124 on KDE/Wayland
+    host (display present; no visual confirmation claimed).
+    Distribution decision: portable tar.gz primary on
+    Bazzite; Arch pkg via Distrobox second; Flatpak/AppImage
+    deferred (sandbox vs CAP_NET_RAW/L2, no new build chains).
+  - Windows: MSVC blocked (no cl.exe/link.exe); published
+    pre.2 exe re-verified Packet/wpcap-free (PE only).
+    Coordinator built GNU release exe + PE scan (see M26
+    report). CI Npcap SDK step removed (YAML re-parsed);
+    README-WINDOWS wording corrected (pnet_packet framing
+    still linked; driver binding absent); install-windows.ps1
+    source-checkout guard + CARGO_TARGET_DIR handling.
+    Clean-Windows launch protocol written, NOT executed.
+  - Lifecycle (Agent C + coordinator): 30 s timeouts bound
+    API-supervisor connect, RoMON gateway connect, Winbox
+    TCP connect + login (was: indefinite "Connecting..." on
+    silent peer). Cancellation verdict: refresh_* token
+    cancellation NOT required — pending-drain terminates
+    waiters, parked-tab events discarded, closed-tab sends
+    dropped; residual post-drain registration race is
+    protocol-side, latency-only. DEFECT fixed by coordinator:
+    RoMON gateway failure never sent RomonAgents, bricking
+    romon_discovering (spinner+button) until restart — now
+    sends empty agents on failure. IPv6 family filter:
+    refresh_ipv6 retains only ':'-literal addresses
+    (model::address_is_ipv6 + unit test), so ROS6 wrapped
+    [103,79,20,1] IPv4 rows cannot render as IPv6; ROS7
+    [20,37] unaffected.
+  - Live regressions identical: ROS6 catalog 379 (median
+    20.4 s), ROS7 catalog 368 (median ~22.4 s), exit 0 both.
+    Cache-switch trace (Agent D): no cross-generation
+    contamination path; word-detect branch now unreachable
+    by invariant (dead but harmless).
+  - Release audit (Agent E): secret scan clean; pre.2
+    SHA256SUMS covers only versioned asset pair (duplicate
+    naming flagged — pre.3 canonical names only). Verdict
+    remains Blocked for publication: uncommitted worktree,
+    version still 0.2.0-pre.2, no tag. Draft
+    RELEASE_NOTES_v0.2.0-pre.3.md added (unpublished).
+    No commit/tag/publish in M26.
+- Release finalization (Milestone 27):
+  - M26 backup verified before edits:
+    `../RustBox-M26-Backup-20261217-014547/repository_snapshot.tar`
+    (173 MB, SHA-256 `216684860f4e…a0b8`); extraction
+    identical branch/HEAD/status incl. untracked notes,
+    76 tracked + 1 untracked hashes OK.
+  - Version reconciled to `0.2.0-pre.3`: workspace
+    `Cargo.toml:17` is the single authoritative declaration
+    (all crates inherit `version.workspace`), Cargo.lock
+    refreshed, PKGBUILD `pkgver=0.2.0.pre.3` (mapping comment
+    updated), README-WINDOWS header. Historical pre.2
+    mentions (README/SKILL history, pre.2 notes) intentionally
+    unchanged. No `--version` flag or in-window version
+    display exists (verified) — binary version comes from
+    Cargo metadata; Windows resource file has no hardcoded
+    version and is host-cfg only (cross-builds skip it).
+  - Source snapshot regenerated from the final worktree
+    (top dir `rustbox-0.2.0.pre.3/`, deterministic tar
+    policy, HEAD mtime) and the tracked PKGBUILD checksum
+    updated to its real SHA-256; remote tag-source
+    verification remains PENDING (no v0.2.0-pre.3 tag).
+  - Subagent quota was exhausted this milestone; assignments
+    from the milestone spec were executed sequentially by the
+    coordinator with the same gates, and no gate was skipped.
+- Domain UI migration (Milestone 8): backend refreshers for
 - Domain UI migration (Milestone 8): backend refreshers for
   addresses, routes, firewall, DHCP leases, bridges, ARP and
   routing sub-queries try `domain_rows()` first (native typed

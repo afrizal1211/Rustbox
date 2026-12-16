@@ -1,12 +1,13 @@
-RustBox 0.2.0-pre.2 for Windows (x86_64) — standalone build
+RustBox 0.2.0-pre.3 for Windows (x86_64) — standalone build
 ============================================================
 
 System requirements
 -------------------
 - Windows 10 or Windows 11, 64-bit (x86_64).
 - No Rust, Cargo, or development tools required.
-- No Npcap required: this build contains no packet-capture code,
-  so it starts without Packet.dll/wpcap.dll present.
+- No Npcap required: this build does not link Packet.dll/wpcap.dll
+  (no packet-capture driver binding), so it starts without
+  Packet.dll/wpcap.dll present.
 
 What works without Npcap
 ------------------------
@@ -33,7 +34,8 @@ Installation
 ------------
 1. Extract the ZIP anywhere (e.g. Desktop or `%LOCALAPPDATA%\Programs`).
 2. Run `rustbox.exe`.
-Optional: copy `rustbox.ico` use is cosmetic (shortcut icon).
+Optional: `rustbox.ico` is cosmetic only (shortcut icon); `rustbox.exe`
+does not need the `.ico` file beside it to run.
 
 From source instead:
   powershell -ExecutionPolicy Bypass -File packaging\install-windows.ps1

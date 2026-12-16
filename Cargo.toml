@@ -14,7 +14,7 @@ strip = "symbols"
 panic = "abort"
 
 [workspace.package]
-version = "0.2.0-pre.2"
+version = "0.2.0-pre.3"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -37,3 +37,4 @@ sha2 = "0.10"
 secrecy = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 tokio-util = "0.7"
+futures = "0.3"

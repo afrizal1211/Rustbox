@@ -64,16 +64,6 @@ jobs:
           sudo apt-get install -y \
             libxkbcommon-dev libxkbcommon-x11-dev libgtk-3-dev \
             libdbus-1-dev pkg-config
-      - name: Install Npcap SDK (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri https://npcap.com/dist/npcap-sdk-1.13.zip -OutFile npcap-sdk.zip
-          $expected = "dad1f2bf1b02b787be08ca4862f99e39a876c1f274bac4ac0cedc9bbc58f94fd"
-          $actual = (Get-FileHash npcap-sdk.zip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $expected) { throw "Npcap SDK checksum mismatch: $actual" }
-          Expand-Archive npcap-sdk.zip -DestinationPath C:\npcap-sdk
-          "LIB=C:\npcap-sdk\Lib\x64;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: cargo build --release --target ${{ matrix.target }} -p rustbox-ui
       - name: Package Linux artifact
         if: runner.os == 'Linux'
@@ -88,7 +78,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/${{ matrix.target }}/release/rustbox.exe dist/
-          Copy-Item packaging/rustbox.ico, packaging/install-windows.ps1 dist/
+          Copy-Item packaging/rustbox.ico, packaging/install-windows.ps1, packaging/README-WINDOWS.txt, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath rustbox-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:

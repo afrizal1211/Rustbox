@@ -2233,14 +2233,18 @@ impl RustBoxApp {
         self.status = format!("Connecting to {host}:{port}...");
 
         if mode == TabMode::Winbox {
-            backend::connect_winbox(
-                self.runtime.handle(),
-                host,
-                port,
-                self.login.clone(),
-                self.password.as_str().to_string(),
-                self.ui_tx.clone(),
-            );
+            let runtime_handle = self.runtime.handle().clone();
+            if let Some(tab) = self.tabs.get_mut(index) {
+                backend::connect_winbox(
+                    &mut tab.tasks,
+                    &runtime_handle,
+                    host,
+                    port,
+                    self.login.clone(),
+                    self.password.as_str().to_string(),
+                    self.ui_tx.clone(),
+                );
+            }
             return;
         }
 
@@ -4277,6 +4281,12 @@ impl RustBoxApp {
         record: &rustbox_protocol::domain::DomainRecord,
     ) {
         ui.label(RichText::new(title.to_string()).strong());
+        // Defense in depth: never render WireGuard secret values
+        // (private-key/preshared-key/client-config) in any typed
+        // inspector, regardless of the producing window/path.
+        let mut scrubbed = record.clone();
+        crate::model::scrub_wireguard_secrets(std::slice::from_mut(&mut scrubbed));
+        let record = &scrubbed;
         let mut navigate_to: Option<(&'static str, String)> = None;
         egui::Grid::new(ui.make_persistent_id(format!("typed-inspector-{title}")))
             .num_columns(5)
