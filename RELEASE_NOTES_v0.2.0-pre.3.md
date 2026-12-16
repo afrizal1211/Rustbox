@@ -1,14 +1,10 @@
 # RustBox 0.2.0 Pre-release 3
 
 - **Product:** RustBox
-- **Version:** 0.2.0-pre.3 (intended Git tag `v0.2.0-pre.3`, pending publication authorization)
-- **Date:** TBD (pending publication authorization)
+- **Version:** 0.2.0-pre.3 (Git tag `v0.2.0-pre.3`)
+- **Date:** 2026-12-17
 - **Type:** GitHub Pre-release — early external testing and feedback
-- **Status:** DRAFT — UNPUBLISHED — FOR TESTING — NOT A STABLE 1.0 RELEASE
-
-> DRAFT: unpublished, for review only. The workspace version is bumped to
-> `0.2.0-pre.3` locally; no `v0.2.0-pre.3` tag or release exists yet, and no
-> artifact below is attached to a release yet.
+- **Status:** FOR TESTING — NOT A STABLE 1.0 RELEASE
 
 ## Overview
 
@@ -106,9 +102,10 @@ scrubbing, and completes the Arch and Windows packaging.
 - **Linux portable (recommended on Bazzite):** download `RustBox-0.2.0-pre.3-linux-x86_64.tar.gz`,
   extract, run `./rustbox`. Desktop files (`packaging/rustbox.desktop`, `packaging/rustbox.svg`)
   are included; Layer-2 discovery needs `CAP_NET_RAW` (`packaging/setup-l2-caps.sh`).
-- **Arch Linux:** install `RustBox-0.2.0-pre.3-linux-x86_64.pkg.tar.zst` with pacman.
+- **Arch Linux:** install `RustBox-0.2.0-pre.3-linux-x86_64.pkg.tar.zst` with pacman,
+  or build from `packaging/PKGBUILD` (`makepkg`), which fetches the canonical
+  `v0.2.0-pre.3` tag archive from GitHub with a pinned SHA-256.
   pkgver `0.2.0.pre.3` maps to tag `v0.2.0-pre.3` (Arch pkgver cannot contain `-`).
-  Built from a deterministic local snapshot — see Known limitations.
 - **Windows:** download `RustBox-0.2.0-pre.3-windows-x86_64.zip`, extract, run `rustbox.exe`.
   **Npcap is not required** (no packet-capture driver binding is linked). Raw Layer-2 features are unavailable;
   Winbox, API, and UDP neighbor discovery work normally. See `README-WINDOWS.txt` in the archive.
@@ -117,7 +114,7 @@ scrubbing, and completes the Arch and Windows packaging.
 
 ## Intended artifacts
 
-Canonical names only (to be attached at publication; hashes in SHA256SUMS):
+Canonical names only (attached to this release; hashes in SHA256SUMS):
 
 - `RustBox-0.2.0-pre.3-windows-x86_64.zip`
 - `RustBox-0.2.0-pre.3-linux-x86_64.tar.gz`
@@ -156,10 +153,10 @@ Canonical names only (to be attached at publication; hashes in SHA256SUMS):
   semantics on ROS 6 are unverified (no records in the lab).
 - `/ip/rule` and `/ipv6/firewall/filter` remain unsupported/ambiguous (catalog ties), reported
   as unsupported rather than guessed.
-- **Arch snapshot semantics:** the package was built from a deterministic local pre-tag snapshot
-  (real SHA-256 in the PKGBUILD). After the `v0.2.0-pre.3` tag is pushed, the PKGBUILD source
-  switches to that tag's GitHub archive URL with its real SHA-256, as documented in the PKGBUILD
-  comment. On Bazzite, use the portable tar.gz.
+- **Arch source:** the PKGBUILD (in a follow-up commit after the tag, since a recipe cannot
+  contain its own source archive's checksum) fetches the canonical `v0.2.0-pre.3` GitHub
+  archive with a pinned real SHA-256; the tag itself is immutable. On Bazzite, use the
+  portable tar.gz directly (the Arch package is for Arch-based systems / Distrobox).
 - GUI-level lifecycle smoke testing remains outstanding; manual GUI testing is welcome.
 - Hardware-specific results depend on device model and RouterOS version.
 

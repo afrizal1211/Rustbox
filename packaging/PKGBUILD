@@ -11,12 +11,18 @@ license=('MIT')
 # winit/xkbcommon dlopen the X11 libraries at runtime (not linked).
 depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon-x11')
 makedepends=('cargo' 'rust' 'pkgconf')
-# Local snapshot semantics: this tarball is the deterministic
-# pre-tag snapshot of the current worktree (top dir rustbox-$pkgver/).
-# After an authorized v0.2.0-pre.3 tag is pushed, replace source with
-# that tag's GitHub archive URL and its real sha256.
-source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('f9cf360062fd055fcbf7cbb3d37775b6ba455d98029ba7a98ca35852db5a0790')
+# Canonical source: the GitHub archive of tag v0.2.0-pre.3.
+# This recipe revision lives in a follow-up commit after the tag
+# (the tagged tree necessarily predates its own archive checksum);
+# the tag itself is immutable.
+source=("https://github.com/afrizal1211/Rustbox/archive/refs/tags/v0.2.0-pre.3.tar.gz")
+sha256sums=('c1fd539272b22c570b1482570e6b4640b3ce7b554d2eec29978dd085995c5042')
+
+prepare() {
+    # GitHub archives extract to Rustbox-<tag>/; normalize to the
+    # rustbox-$pkgver/ layout build() and package() expect.
+    mv "$srcdir/Rustbox-0.2.0-pre.3" "$srcdir/rustbox-$pkgver"
+}
 
 build() {
     cd "$srcdir/rustbox-$pkgver"
