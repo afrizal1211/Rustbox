@@ -25,6 +25,7 @@ sha1 = "0.10"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 x509-parser = "0.16"
+flate2 = "1"
 
 [dev-dependencies]
 rustbox-storage = { path = "../rustbox-storage" }

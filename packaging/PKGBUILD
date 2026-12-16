@@ -1,6 +1,8 @@
 # Maintainer: RustBox maintainers <maintainers@rustbox.invalid>
 pkgname=rustbox
-pkgver=0.2.0
+# Arch pkgver cannot contain '-'; 0.2.0.pre.1 maps to the
+# SemVer prerelease tag v0.2.0-pre.1 (RustBox 0.2.0 Pre-release 1).
+pkgver=0.2.0.pre.1
 pkgrel=1
 pkgdesc="Native Winbox-style MikroTik RouterOS management client"
 arch=('x86_64' 'aarch64')

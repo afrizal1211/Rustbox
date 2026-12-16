@@ -101,6 +101,14 @@ pub enum M2Value {
     StrArray(Vec<String>),
     /// Array of embedded messages.
     MessageArray(Vec<M2Message>),
+    /// Array of bools (ftype 16, wire `0x80`: count + one byte each).
+    BoolArray(Vec<bool>),
+    /// Array of u64 (ftype 18, wire `0x90`: count + 8 LE bytes each).
+    U64Array(Vec<u64>),
+    /// Array of IPv6 addresses (ftype 19, wire `0x98`: count + 16 bytes each).
+    Addr6Array(Vec<Vec<u8>>),
+    /// Array of raw blobs (ftype 22, wire `0xB0`: count + len-prefixed each).
+    RawArray(Vec<Vec<u8>>),
 }
 
 /// One M2 TLV entry.
@@ -268,6 +276,12 @@ impl M2Value {
             M2Value::U32Array(_) => 0x88,
             M2Value::StrArray(_) => 0xA0,
             M2Value::MessageArray(_) => 0xA8,
+            M2Value::BoolArray(_) => 0x80,
+            M2Value::U64Array(_) => 0x90,
+            M2Value::Addr6Array(_) => 0x98,
+            M2Value::RawArray(_) => 0xB0,
+            // Raw holding exactly 16 bytes encodes back as scalar addr6
+            // is ambiguous with macaddr/padding; keep the raw form.
         }
     }
 
@@ -299,6 +313,31 @@ impl M2Value {
                     let encoded = message.encode();
                     out.extend_from_slice(&(encoded.len() as u16).to_le_bytes());
                     out.extend_from_slice(&encoded);
+                }
+            }
+            M2Value::BoolArray(values) => {
+                out.extend_from_slice(&(values.len() as u16).to_le_bytes());
+                for value in values {
+                    out.push(u8::from(*value));
+                }
+            }
+            M2Value::U64Array(values) => {
+                out.extend_from_slice(&(values.len() as u16).to_le_bytes());
+                for value in values {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            M2Value::Addr6Array(values) => {
+                out.extend_from_slice(&(values.len() as u16).to_le_bytes());
+                for value in values {
+                    out.extend_from_slice(value);
+                }
+            }
+            M2Value::RawArray(values) => {
+                out.extend_from_slice(&(values.len() as u16).to_le_bytes());
+                for value in values {
+                    out.extend_from_slice(&(value.len() as u16).to_le_bytes());
+                    out.extend_from_slice(value);
                 }
             }
         }
@@ -405,6 +444,75 @@ impl M2Value {
                 }
                 Ok((M2Value::MessageArray(values), offset))
             }
+            // Scalar addr6 (ftype 3, wire 0x18): sixteen bytes, no length.
+            // Decoded as Raw; JG semantic layer formats ip6addr/network6.
+            0x18 => {
+                let bytes = read_exact(data, 16, 0)?;
+                Ok((M2Value::Raw(bytes.to_vec()), 16))
+            }
+            0x80 => {
+                let count_bytes = read_exact(data, 2, 0)?;
+                let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
+                let bytes = read_exact(data, count, 2)?;
+                Ok((
+                    M2Value::BoolArray(bytes.iter().map(|b| *b != 0).collect()),
+                    2 + count,
+                ))
+            }
+            0x90 => {
+                let count_bytes = read_exact(data, 2, 0)?;
+                let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
+                let mut values = Vec::with_capacity(count);
+                let mut offset = 2;
+                for _ in 0..count {
+                    let bytes = read_exact(data, 8, offset)?;
+                    values.push(u64::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ]));
+                    offset += 8;
+                }
+                Ok((M2Value::U64Array(values), offset))
+            }
+            0x98 => {
+                let count_bytes = read_exact(data, 2, 0)?;
+                let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
+                let mut values = Vec::with_capacity(count);
+                let mut offset = 2;
+                for _ in 0..count {
+                    let bytes = read_exact(data, 16, offset)?;
+                    values.push(bytes.to_vec());
+                    offset += 16;
+                }
+                Ok((M2Value::Addr6Array(values), offset))
+            }
+            0xB0 => {
+                let count_bytes = read_exact(data, 2, 0)?;
+                let count = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+                if count > MAX_ARRAY_ELEMENTS {
+                    return Err(M2Error::ArrayTooLarge(count));
+                }
+                let mut values = Vec::with_capacity(count);
+                let mut offset = 2;
+                for _ in 0..count {
+                    let len_bytes = read_exact(data, 2, offset)?;
+                    let len = u16::from_le_bytes([len_bytes[0], len_bytes[1]]) as usize;
+                    offset += 2;
+                    let bytes = read_exact(data, len, offset)?;
+                    values.push(bytes.to_vec());
+                    offset += len;
+                }
+                Ok((M2Value::RawArray(values), offset))
+            }
             other => Err(M2Error::UnsupportedType(other)),
         }
     }
@@ -485,6 +593,13 @@ pub fn decode_chunks_with_used(data: &[u8]) -> Result<Option<(u8, Vec<u8>, usize
 
     while offset + 2 <= data.len() {
         let chunk_len = data[offset] as usize;
+        let chunk_tag = data[offset + 1];
+        if !payload.is_empty() || offset > 0 {
+            // Continuation chunks only.
+            if chunk_tag != TAG_CONTINUATION {
+                return Err(M2Error::BadChunkTag(chunk_tag));
+            }
+        }
         offset += 2;
         let end = offset + chunk_len;
         if end > data.len() {
@@ -652,6 +767,19 @@ mod tests {
         let payload: Vec<u8> = (0..300).map(|value| value as u8).collect();
         let encoded = encode_chunks(TAG_PLAIN, &payload);
         assert_eq!(decode_chunks(&encoded[..100]).unwrap(), None);
+    }
+
+    #[test]
+    fn bad_continuation_tag_is_rejected() {
+        // First chunk full (255 bytes, tag 0x06), continuation with wrong tag.
+        let mut data = vec![0xFFu8, TAG_ENCRYPTED];
+        data.extend(std::iter::repeat_n(0xAAu8, 255));
+        data.extend([10u8, 0x42]);
+        data.extend(std::iter::repeat_n(0xBBu8, 10));
+        assert_eq!(
+            decode_chunks(&data).unwrap_err(),
+            M2Error::BadChunkTag(0x42)
+        );
     }
 
     #[test]
@@ -927,17 +1055,24 @@ impl M2Plan {
     }
 
     /// Extract a trap from a response message.
+    ///
+    /// Only messages that actually carry a non-zero status (or errno) are
+    /// errors; plain replies without `SYS_STATUS` are data.
     pub fn trap(record: &M2Message) -> Option<String> {
-        let status = record.get_u32(M2Key::SYS_STATUS).unwrap_or(0);
+        // A reply is an error only when it carries an explicit error string
+        // or a non-zero SYS_ERRNO. A bare `SYS_STATUS` is not an error.
         let errno = record.get_u32(SYS_ERRNO).unwrap_or(0);
-        if status == 0 && errno == 0 {
-            return None;
+        if errno != 0 {
+            let text = match record.get(SYS_ERROR_STR) {
+                Some(M2Value::Str(message)) => message.clone(),
+                _ => format!("M2 error errno={errno}"),
+            };
+            return Some(text);
         }
-        let text = match record.get(SYS_ERROR_STR) {
-            Some(M2Value::Str(message)) => message.clone(),
-            _ => format!("M2 error status={status} errno={errno}"),
-        };
-        Some(text)
+        match record.get(SYS_ERROR_STR) {
+            Some(M2Value::Str(message)) if !message.is_empty() => Some(message.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -1083,11 +1218,14 @@ pub(crate) fn value_to_string(value: &M2Value) -> String {
         M2Value::U32(value) => value.to_string(),
         M2Value::U64(value) => value.to_string(),
         M2Value::Str(value) => value.clone(),
-        M2Value::Raw(value) => value
-            .iter()
-            .map(|byte| format!("{byte:02X}"))
-            .collect::<Vec<_>>()
-            .join(""),
+        M2Value::Raw(value) => format!(
+            "raw:{}",
+            value
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<Vec<_>>()
+                .join("")
+        ),
         M2Value::U32Array(values) => values
             .iter()
             .map(ToString::to_string)
@@ -1095,5 +1233,35 @@ pub(crate) fn value_to_string(value: &M2Value) -> String {
             .join(","),
         M2Value::StrArray(values) => values.join(","),
         M2Value::Message(_) | M2Value::MessageArray(_) => String::from("<message>"),
+        M2Value::BoolArray(values) => values
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        M2Value::U64Array(values) => values
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        M2Value::Addr6Array(values) => values
+            .iter()
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        M2Value::RawArray(values) => values
+            .iter()
+            .map(|bytes| {
+                bytes
+                    .iter()
+                    .map(|byte| format!("{byte:02X}"))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(","),
     }
 }

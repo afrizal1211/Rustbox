@@ -10,6 +10,7 @@ pub mod capsman;
 pub mod commands;
 pub mod config_diff;
 pub mod diagnostics;
+pub mod domain;
 pub mod login;
 pub mod m2;
 pub mod m2_session;

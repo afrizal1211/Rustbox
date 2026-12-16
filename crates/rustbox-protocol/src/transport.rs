@@ -40,6 +40,16 @@ pub enum BackendError {
     /// mepty output exceeded the safety limit.
     #[error("mepty terminal output exceeded 4 MiB")]
     TerminalOutputTooLarge,
+    /// A JG read failed after some pages were decoded.
+    #[error("partial JG read after {pages} page(s), {records} record(s): {reason}")]
+    JgReadPartial {
+        /// Pages received.
+        pages: usize,
+        /// Records decoded before the failure.
+        records: usize,
+        /// Underlying reason.
+        reason: String,
+    },
 }
 
 /// Reply stream produced by a backend.
@@ -61,6 +71,28 @@ pub trait RouterBackend: Send + Sync {
     /// RouterOS generation detected during session init.
     fn router_version(&self) -> crate::version::RouterVersion {
         crate::version::RouterVersion::Unknown
+    }
+    /// Native typed domain listing (JG-catalog resolved, read-only).
+    /// Transports without a JG engine return `UnsupportedCommand`.
+    async fn list_domain_records(
+        &self,
+        _path: &str,
+        _max_records: usize,
+    ) -> Result<crate::domain::DomainResult<crate::domain::DomainRecord>, BackendError> {
+        Err(BackendError::UnsupportedCommand)
+    }
+    /// Whether this backend executes the native JG domain engine
+    /// (Winbox/M2). API-only sessions return false and keep the
+    /// word-query path; a domain `UnsupportedCommand` on a capable
+    /// backend is a real catalog gap, not a transport fallback cue.
+    fn supports_domain_engine(&self) -> bool {
+        false
+    }
+    /// Typed interface listing through the domain engine.
+    async fn list_interfaces_domain(
+        &self,
+    ) -> Result<crate::domain::DomainResult<crate::domain::InterfaceRecord>, BackendError> {
+        Err(BackendError::UnsupportedCommand)
     }
 }
 
@@ -178,15 +210,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> M2Transport<S> {
         Ok(())
     }
 
+    /// Read one authentication chunk group: first tag `0x06`, continuation
+    /// tag `0xFF` for full 255-byte chunks. Assembles multi-chunk payloads
+    /// so a fragmented server reply cannot truncate the challenge or the
+    /// server confirmation.
     async fn read_auth_chunk(&mut self) -> Result<Vec<u8>, BackendError> {
-        let mut header = [0u8; 2];
-        self.stream.read_exact(&mut header).await?;
-        if header[1] != TAG_ENCRYPTED {
-            return Err(BackendError::Winbox(WinboxError::BadAuthTag(header[1])));
+        const MAX_AUTH_PAYLOAD: usize = 1024;
+        let mut payload = Vec::new();
+        let mut first = true;
+        loop {
+            let mut header = [0u8; 2];
+            self.stream.read_exact(&mut header).await?;
+            let expected_tag = if first {
+                TAG_ENCRYPTED
+            } else {
+                crate::m2::TAG_CONTINUATION
+            };
+            if header[1] != expected_tag {
+                return Err(BackendError::Winbox(WinboxError::BadAuthTag(header[1])));
+            }
+            if payload.len() + header[0] as usize > MAX_AUTH_PAYLOAD {
+                return Err(BackendError::M2(M2Error::LengthOverflow));
+            }
+            let mut part = vec![0u8; header[0] as usize];
+            self.stream.read_exact(&mut part).await?;
+            let last = header[0] < crate::m2::CHUNK_FULL;
+            payload.extend_from_slice(&part);
+            first = false;
+            if last {
+                return Ok(payload);
+            }
         }
-        let mut payload = vec![0u8; header[0] as usize];
-        self.stream.read_exact(&mut payload).await?;
-        Ok(payload)
     }
 
     /// Send one M2 message, encrypting it when a session key is installed.
@@ -226,6 +280,11 @@ pub(crate) async fn write_m2_frame<W: AsyncWrite + Unpin>(
     writer.flush().await?;
     Ok(())
 }
+
+/// Maximum bytes buffered while awaiting one complete M2 frame.
+/// Encrypted frames carry a u16 ciphertext length, so a single frame
+/// cannot legitimately approach this bound.
+pub const MAX_FRAME_BUFFER: usize = 1024 * 1024;
 
 /// Read one M2 frame, decrypting when a session key is installed.
 pub(crate) async fn read_m2_frame<R: AsyncRead + Unpin>(
@@ -267,6 +326,9 @@ pub(crate) async fn read_m2_frame<R: AsyncRead + Unpin>(
         let read = reader.read(&mut chunk).await?;
         if read == 0 {
             return Ok(None);
+        }
+        if buffer.len() + read > MAX_FRAME_BUFFER {
+            return Err(BackendError::M2(M2Error::LengthOverflow));
         }
         buffer.extend_from_slice(&chunk[..read]);
     }
@@ -334,6 +396,46 @@ mod tests {
         let received = transport.recv_message().await.unwrap().unwrap();
         assert_eq!(received, message);
         writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn auth_chunk_reassembles_continuation_and_partial_reads() {
+        use tokio::io::AsyncWriteExt;
+
+        let (client, mut server) = tokio::io::duplex(8192);
+        let mut transport = M2Transport::new(client);
+        // 300-byte payload delivered as 255-byte first chunk (tag 0x06)
+        // plus a 45-byte continuation (tag 0xFF), in tiny writes.
+        let payload: Vec<u8> = (0..300).map(|value| (value % 251) as u8).collect();
+        let mut wire = vec![0xFFu8, TAG_ENCRYPTED];
+        wire.extend_from_slice(&payload[..255]);
+        wire.push(45);
+        wire.push(crate::m2::TAG_CONTINUATION);
+        wire.extend_from_slice(&payload[255..]);
+
+        let writer = tokio::spawn(async move {
+            for piece in wire.chunks(7) {
+                server.write_all(piece).await.unwrap();
+                server.flush().await.unwrap();
+            }
+        });
+        let read = transport.read_auth_chunk().await.unwrap();
+        assert_eq!(read, payload);
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn auth_chunk_rejects_bad_continuation_tag() {
+        use tokio::io::AsyncWriteExt;
+
+        let (client, mut server) = tokio::io::duplex(8192);
+        let mut transport = M2Transport::new(client);
+        let mut wire = vec![0xFFu8, TAG_ENCRYPTED];
+        wire.extend(std::iter::repeat_n(0xAAu8, 255));
+        wire.extend([1u8, 0x42, 0xBB]);
+        server.write_all(&wire).await.unwrap();
+        server.flush().await.unwrap();
+        assert!(transport.read_auth_chunk().await.is_err());
     }
 
     #[tokio::test]

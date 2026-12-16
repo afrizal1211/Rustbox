@@ -496,6 +496,13 @@ struct Ipv6State {
     form_open: bool,
     form_a: String,
     form_b: String,
+    address_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    route_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    neighbor_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    address_view: model::DomainViewState,
+    route_view: model::DomainViewState,
+    neighbor_view: model::DomainViewState,
+    diagnostics: Vec<String>,
 }
 
 #[derive(Default)]
@@ -504,6 +511,7 @@ struct WifiState {
     clients: Vec<WifiRegistrationRow>,
     show_clients: bool,
     generation: String,
+    registration_diagnostic: String,
 }
 
 #[derive(Default)]
@@ -529,6 +537,14 @@ struct RoutingState {
     search: String,
     selected_bgp: Option<String>,
     version: RouterVersion,
+    diagnostics: Vec<String>,
+    typed: std::collections::HashMap<String, Vec<rustbox_protocol::domain::DomainRecord>>,
+    selected_route: Option<String>,
+    route_view: model::DomainViewState,
+    bgp_view: model::DomainViewState,
+    ospf_instance_view: model::DomainViewState,
+    ospf_area_view: model::DomainViewState,
+    ospf_neighbor_view: model::DomainViewState,
 }
 
 #[derive(Default)]
@@ -541,6 +557,15 @@ struct CapsmanState {
     tab: usize,
     selected_radio: Option<String>,
     selected_client: Option<String>,
+    radio_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    provisioning_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    radio_view: model::DomainViewState,
+    provisioning_view: model::DomainViewState,
+    diagnostics: Vec<String>,
+    registration_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    remote_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    registration_view: model::DomainViewState,
+    remote_view: model::DomainViewState,
 }
 
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -653,6 +678,40 @@ struct RustBoxApp {
     tls_prompt: Option<TlsPromptState>,
     telemetry: Telemetry,
     interfaces: Vec<InterfaceRow>,
+    interface_search: String,
+    interface_sort: model::InterfaceSortKey,
+    interfaces_complete: bool,
+    interfaces_updated_at: Option<std::time::Instant>,
+    interface_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    address_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    address_view: model::DomainViewState,
+    route_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    route_view: model::DomainViewState,
+    lease_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    lease_view: model::DomainViewState,
+    firewall_records:
+        std::collections::HashMap<&'static str, Vec<rustbox_protocol::domain::DomainRecord>>,
+    firewall_view: model::DomainViewState,
+    bridge_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    bridge_view: model::DomainViewState,
+    bridge_port_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    bridge_port_view: model::DomainViewState,
+    arp_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    arp_view: model::DomainViewState,
+    dns_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    dns_view: model::DomainViewState,
+    wifi_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    wifi_view: model::DomainViewState,
+    wifi_registration_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    wifi_registration_view: model::DomainViewState,
+    file_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    file_view: model::DomainViewState,
+    file_tree: model::FileTree,
+    file_tree_mode: bool,
+    file_collapsed: std::collections::HashSet<String>,
+    reference_resolver: model::ReferenceResolver,
+    reference_pending: Option<(model::ReferenceKey, u64)>,
+    reference_status: String,
     traffic: TrafficMap,
     addresses: Vec<AddressRow>,
     routes: Vec<RouteRow>,
@@ -680,6 +739,9 @@ struct RustBoxApp {
     hop_path: Option<String>,
     log_started: bool,
     logs: Vec<LogRow>,
+    log_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    log_typed: bool,
+    log_view: model::DomainViewState,
     log_filter: String,
     log_auto_scroll: bool,
     selected_managed: Option<String>,
@@ -708,6 +770,8 @@ struct RustBoxApp {
     torch: TorchState,
     ping: PingState,
     queue_rows: Vec<QueueRow>,
+    queue_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    queue_view: model::DomainViewState,
     selected_queue: Option<String>,
     queue_form: QueueForm,
     queues_started: bool,
@@ -721,6 +785,10 @@ struct RustBoxApp {
 
     wireguard_ifaces: Vec<WireGuardInterface>,
     wireguard_peers: Vec<WireGuardPeer>,
+    wg_iface_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    wg_peer_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    wg_iface_view: model::DomainViewState,
+    wg_peer_view: model::DomainViewState,
     wireguard_show_peers: bool,
     selected_wg_iface: Option<String>,
     selected_wg_peer: Option<String>,
@@ -732,6 +800,10 @@ struct RustBoxApp {
     selected_dns: Option<String>,
     dns_form: DnsForm,
     backup_rows: Vec<FileRow>,
+    backup_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    backup_view: model::DomainViewState,
+    package_records: Vec<rustbox_protocol::domain::DomainRecord>,
+    package_view: model::DomainViewState,
     packages: Vec<PackageRow>,
     routerboard: RouterboardInfo,
     selected_backup: Option<String>,
@@ -843,6 +915,39 @@ impl RustBoxApp {
             tls_prompt: None,
             telemetry: Telemetry::default(),
             interfaces: Vec::new(),
+            interface_search: String::new(),
+            interface_sort: model::InterfaceSortKey::Name,
+            interfaces_complete: true,
+            interfaces_updated_at: None,
+            interface_records: Vec::new(),
+            address_records: Vec::new(),
+            address_view: model::DomainViewState::default(),
+            route_records: Vec::new(),
+            route_view: model::DomainViewState::default(),
+            lease_records: Vec::new(),
+            lease_view: model::DomainViewState::default(),
+            firewall_records: std::collections::HashMap::new(),
+            firewall_view: model::DomainViewState::default(),
+            bridge_records: Vec::new(),
+            bridge_view: model::DomainViewState::default(),
+            bridge_port_records: Vec::new(),
+            bridge_port_view: model::DomainViewState::default(),
+            arp_records: Vec::new(),
+            arp_view: model::DomainViewState::default(),
+            dns_records: Vec::new(),
+            dns_view: model::DomainViewState::default(),
+            wifi_records: Vec::new(),
+            wifi_view: model::DomainViewState::default(),
+            wifi_registration_records: Vec::new(),
+            wifi_registration_view: model::DomainViewState::default(),
+            file_records: Vec::new(),
+            file_view: model::DomainViewState::default(),
+            file_tree: model::FileTree::default(),
+            file_tree_mode: false,
+            file_collapsed: std::collections::HashSet::new(),
+            reference_resolver: model::ReferenceResolver::default(),
+            reference_pending: None,
+            reference_status: String::new(),
             traffic: HashMap::new(),
             addresses: Vec::new(),
             routes: Vec::new(),
@@ -876,6 +981,8 @@ impl RustBoxApp {
             torch: TorchState::default(),
             ping: PingState::default(),
             queue_rows: Vec::new(),
+            queue_records: Vec::new(),
+            queue_view: model::DomainViewState::default(),
             selected_queue: None,
             queue_form: QueueForm::default(),
             queues_started: false,
@@ -886,6 +993,10 @@ impl RustBoxApp {
             next_tab_id: 1,
             wireguard_ifaces: Vec::new(),
             wireguard_peers: Vec::new(),
+            wg_iface_records: Vec::new(),
+            wg_peer_records: Vec::new(),
+            wg_iface_view: model::DomainViewState::default(),
+            wg_peer_view: model::DomainViewState::default(),
             wireguard_show_peers: false,
             selected_wg_iface: None,
             selected_wg_peer: None,
@@ -897,6 +1008,10 @@ impl RustBoxApp {
             selected_dns: None,
             dns_form: DnsForm::default(),
             backup_rows: Vec::new(),
+            backup_records: Vec::new(),
+            backup_view: model::DomainViewState::default(),
+            package_records: Vec::new(),
+            package_view: model::DomainViewState::default(),
             packages: Vec::new(),
             routerboard: RouterboardInfo::default(),
             selected_backup: None,
@@ -928,6 +1043,9 @@ impl RustBoxApp {
             hop_path: None,
             log_started: false,
             logs: Vec::new(),
+            log_records: Vec::new(),
+            log_typed: false,
+            log_view: model::DomainViewState::default(),
             log_filter: String::new(),
             log_auto_scroll: true,
             selected_managed: None,
@@ -935,6 +1053,9 @@ impl RustBoxApp {
     }
 
     fn reset_workspace_state(&mut self) {
+        self.reference_resolver.invalidate_all();
+        self.reference_pending = None;
+        self.reference_status.clear();
         self.session = None;
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
@@ -962,6 +1083,13 @@ impl RustBoxApp {
         self.hop_path = None;
         self.log_started = false;
         self.logs.clear();
+        self.log_records.clear();
+        self.log_typed = false;
+        self.log_view = model::DomainViewState::default();
+        self.wg_iface_records.clear();
+        self.wg_peer_records.clear();
+        self.wg_iface_view = model::DomainViewState::default();
+        self.wg_peer_view = model::DomainViewState::default();
         self.log_filter.clear();
         self.log_auto_scroll = true;
         self.firewall_chain = FirewallChain::Filter;
@@ -981,6 +1109,8 @@ impl RustBoxApp {
         self.torch = TorchState::default();
         self.ping = PingState::default();
         self.queue_rows.clear();
+        self.queue_records.clear();
+        self.queue_view = model::DomainViewState::default();
         self.selected_queue = None;
         self.queue_form = QueueForm::default();
         self.queues_started = false;
@@ -1374,8 +1504,20 @@ impl RustBoxApp {
                         }
                     }
                 }
-                UiEvent::Interfaces(rows) => {
+                UiEvent::Interfaces {
+                    rows,
+                    records,
+                    status,
+                    ..
+                } => {
+                    let router_key = self.reference_router_key();
+                    self.reference_resolver
+                        .invalidate_kind(&router_key, model::ReferenceKind::Interface);
                     self.interfaces = rows;
+                    self.interface_records = records;
+                    self.interfaces_complete =
+                        status == rustbox_protocol::domain::CollectionStatus::Complete;
+                    self.interfaces_updated_at = Some(std::time::Instant::now());
                     if let Some(selected) = &self.selected_interface {
                         if !self.interfaces.iter().any(|row| &row.id == selected) {
                             self.selected_interface = None;
@@ -1391,57 +1533,128 @@ impl RustBoxApp {
                     }
                     self.traffic = rates;
                 }
-                UiEvent::Addresses(rows) => {
+                UiEvent::Addresses {
+                    rows,
+                    records,
+                    status,
+                    ..
+                } => {
                     self.addresses = rows;
+                    self.address_records = records;
+                    self.address_view.mark_status(status);
                     if let Some(selected) = &self.selected_address {
                         if !self.addresses.iter().any(|row| &row.id == selected) {
                             self.selected_address = None;
                         }
                     }
                 }
-                UiEvent::Routes(rows) => {
+                UiEvent::Routes {
+                    rows,
+                    records,
+                    status,
+                    ..
+                } => {
+                    let present: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
                     self.routes = rows;
-                    if let Some(selected) = &self.selected_route {
-                        if !self.routes.iter().any(|row| &row.id == selected) {
-                            self.selected_route = None;
-                        }
-                    }
+                    self.route_records = records;
+                    self.route_view.mark_status(status);
+                    model::reconcile_selection(&mut self.selected_route, &present);
+                    model::reconcile_selection(&mut self.route_view.selected_id, &present);
                 }
                 UiEvent::Toast(message) => self.status = message,
                 UiEvent::Disconnected(message) => disconnected = Some(message),
                 UiEvent::Refresh(kind) => self.refresh(kind),
-                UiEvent::Logs(rows) => self.logs = rows,
-                UiEvent::Firewall(received, received_chain) => {
+                UiEvent::LogSnapshot {
+                    records,
+                    rows,
+                    typed,
+                    status,
+                } => {
+                    let present: Vec<String> = model::table_rows(&records)
+                        .iter()
+                        .map(|r| r.id.clone())
+                        .collect();
+                    self.log_records = records;
+                    self.logs = rows;
+                    self.log_typed = typed;
+                    self.log_view.mark_status(status);
+                    model::reconcile_selection(&mut self.log_view.selected_id, &present);
+                }
+                UiEvent::Firewall {
+                    rows: received,
+                    chain: received_chain,
+                    records,
+                    status,
+                } => {
                     let path = rustbox_protocol::commands::firewall_path(received_chain);
+                    let present: Vec<String> = received.iter().map(|row| row.id.clone()).collect();
                     self.firewall_rules.insert(path, received);
-                    if let Some(selected) = &self.selected_firewall {
-                        let chain_rules =
-                            self.firewall_rules
-                                .get(rustbox_protocol::commands::firewall_path(
-                                    self.firewall_chain,
-                                ));
-                        let still_exists = chain_rules
-                            .map(|rules| rules.iter().any(|rule| &rule.id == selected))
-                            .unwrap_or(false);
-                        if !still_exists {
-                            self.selected_firewall = None;
-                        }
+                    self.firewall_records.insert(path, records);
+                    if received_chain == self.firewall_chain {
+                        self.firewall_view.mark_status(status);
+                        model::reconcile_selection(&mut self.selected_firewall, &present);
+                        model::reconcile_selection(&mut self.firewall_view.selected_id, &present);
                     }
                 }
-                UiEvent::DhcpLeases(rows) => {
+                UiEvent::DhcpLeases {
+                    rows,
+                    records,
+                    status,
+                    ..
+                } => {
+                    let present: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
                     self.leases = rows;
-                    if let Some(selected) = &self.selected_lease {
-                        if !self.leases.iter().any(|row| &row.id == selected) {
-                            self.selected_lease = None;
-                        }
-                    }
+                    self.lease_records = records;
+                    self.lease_view.mark_status(status);
+                    model::reconcile_selection(&mut self.selected_lease, &present);
+                    model::reconcile_selection(&mut self.lease_view.selected_id, &present);
                 }
-                UiEvent::Bridges(rows) => self.bridges = rows,
-                UiEvent::BridgePorts(rows) => self.bridge_ports = rows,
-                UiEvent::Files(rows) => {
+                UiEvent::Bridges {
+                    rows,
+                    records,
+                    status,
+                } => {
+                    let router_key = self.reference_router_key();
+                    self.reference_resolver
+                        .invalidate_kind(&router_key, model::ReferenceKind::Bridge);
+                    let present: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+                    self.bridges = rows;
+                    self.bridge_records = records;
+                    self.bridge_view.mark_status(status);
+                    model::reconcile_selection(&mut self.bridge_view.selected_id, &present);
+                }
+                UiEvent::BridgePorts {
+                    rows,
+                    records,
+                    status,
+                } => {
+                    let present: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+                    self.bridge_ports = rows;
+                    self.bridge_port_records = records;
+                    self.bridge_port_view.mark_status(status);
+                    model::reconcile_selection(&mut self.bridge_port_view.selected_id, &present);
+                }
+                UiEvent::Files {
+                    rows,
+                    records,
+                    status,
+                } => {
+                    self.file_tree = model::build_file_tree(&model::file_tree_inputs(&records));
+                    model::prune_collapsed(&self.file_tree, &mut self.file_collapsed);
+                    // Selection reconciles against generation-correct
+                    // tree identities (File2 uses its `id` field), not
+                    // API row ids which native File2 records may lack.
+                    let present: Vec<String> = if records.is_empty() {
+                        rows.iter().map(|row| row.id.clone()).collect()
+                    } else {
+                        self.file_tree.order.clone()
+                    };
+                    self.file_records = records;
+                    self.file_view.mark_status(status);
+                    model::reconcile_selection(&mut self.file_view.selected_id, &present);
                     self.files = rows;
                     if let Some(selected) = &self.selected_file {
-                        if !self.files.iter().any(|row| &row.id == selected) {
+                        if !present.contains(selected) {
                             self.selected_file = None;
                         }
                     }
@@ -1478,10 +1691,22 @@ impl RustBoxApp {
                     self.ping.running = false;
                     self.ping.stop_tx = None;
                 }
-                UiEvent::Queues(rows) => {
+                UiEvent::Queues {
+                    rows,
+                    records,
+                    status,
+                } => {
+                    let present: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+                    let table_present: Vec<String> = model::table_rows(&records)
+                        .iter()
+                        .map(|r| r.id.clone())
+                        .collect();
                     self.queue_rows = rows;
+                    self.queue_records = records;
+                    self.queue_view.mark_status(status);
+                    model::reconcile_selection(&mut self.queue_view.selected_id, &table_present);
                     if let Some(selected) = &self.selected_queue {
-                        if !self.queue_rows.iter().any(|row| &row.id == selected) {
+                        if !present.contains(selected) {
                             self.selected_queue = None;
                         }
                     }
@@ -1497,11 +1722,55 @@ impl RustBoxApp {
                     self.romon_agents = agents;
                     self.status = format!("{} RoMON agent(s) discovered", self.romon_agents.len());
                 }
-                UiEvent::Wireguard { interfaces, peers } => {
+                UiEvent::Wireguard {
+                    interfaces,
+                    peers,
+                    iface_records,
+                    peer_records,
+                    iface_status,
+                    peer_status,
+                } => {
+                    let iface_present: Vec<String> =
+                        interfaces.iter().map(|row| row.id.clone()).collect();
+                    let peer_present: Vec<String> =
+                        peers.iter().map(|row| row.id.clone()).collect();
                     self.wireguard_ifaces = interfaces;
                     self.wireguard_peers = peers;
+                    self.wg_iface_records = iface_records;
+                    self.wg_peer_records = peer_records;
+                    self.wg_iface_view.mark_status(iface_status);
+                    self.wg_peer_view.mark_status(peer_status);
+                    model::reconcile_selection(&mut self.wg_iface_view.selected_id, &iface_present);
+                    model::reconcile_selection(&mut self.wg_peer_view.selected_id, &peer_present);
+                    if let Some(sel) = &self.selected_wg_iface {
+                        if !iface_present.contains(sel) {
+                            self.selected_wg_iface = None;
+                        }
+                    }
+                    if let Some(sel) = &self.selected_wg_peer {
+                        if !peer_present.contains(sel) {
+                            self.selected_wg_peer = None;
+                        }
+                    }
                 }
-                UiEvent::ArpDns { arp, dns } => {
+                UiEvent::ArpDns {
+                    arp,
+                    dns,
+                    arp_records,
+                    dns_records,
+                    arp_status,
+                    dns_status,
+                } => {
+                    let arp_present: Vec<String> = arp.iter().map(|row| row.id.clone()).collect();
+                    let dns_present: Vec<String> = dns.iter().map(|row| row.id.clone()).collect();
+                    self.arp_records = arp_records;
+                    self.dns_records = dns_records;
+                    self.arp_view.mark_status(arp_status);
+                    self.dns_view.mark_status(dns_status);
+                    model::reconcile_selection(&mut self.selected_arp, &arp_present);
+                    model::reconcile_selection(&mut self.arp_view.selected_id, &arp_present);
+                    model::reconcile_selection(&mut self.selected_dns, &dns_present);
+                    model::reconcile_selection(&mut self.dns_view.selected_id, &dns_present);
                     self.arp_rows = arp;
                     self.dns_rows = dns;
                 }
@@ -1509,28 +1778,141 @@ impl RustBoxApp {
                     backups,
                     packages,
                     routerboard,
+                    backup_records,
+                    package_records,
+                    backup_status,
+                    package_status,
                 } => {
+                    let backup_present: Vec<String> =
+                        backups.iter().map(|row| row.id.clone()).collect();
                     self.backup_rows = backups;
+                    self.backup_records = backup_records;
+                    self.backup_view.mark_status(backup_status);
+                    model::reconcile_selection(&mut self.backup_view.selected_id, &backup_present);
+                    if let Some(sel) = &self.selected_backup {
+                        if !backup_present.contains(sel) {
+                            self.selected_backup = None;
+                        }
+                    }
                     self.packages = packages;
+                    self.package_records = package_records;
+                    self.package_view.mark_status(package_status);
                     self.routerboard = routerboard;
                 }
                 UiEvent::Ipv6 {
                     addresses,
                     routes,
                     neighbors,
+                    address_records,
+                    route_records,
+                    neighbor_records,
+                    address_status,
+                    route_status,
+                    neighbor_status,
+                    diagnostics,
                 } => {
+                    let address_present: Vec<String> =
+                        addresses.iter().map(|row| row.id.clone()).collect();
+                    let route_present: Vec<String> =
+                        routes.iter().map(|row| row.id.clone()).collect();
+                    let neighbor_present: Vec<String> =
+                        neighbors.iter().map(|row| row.id.clone()).collect();
+                    self.ipv6.address_view.mark_status(address_status);
+                    self.ipv6.route_view.mark_status(route_status);
+                    self.ipv6.neighbor_view.mark_status(neighbor_status);
+                    model::reconcile_selection(
+                        &mut self.ipv6.address_view.selected_id,
+                        &address_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.ipv6.route_view.selected_id,
+                        &route_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.ipv6.neighbor_view.selected_id,
+                        &neighbor_present,
+                    );
+                    // Legacy shared selection survives only while the
+                    // active tab's row still exists.
+                    let active_present = match self.ipv6.tab {
+                        0 => &address_present,
+                        1 => &route_present,
+                        _ => &neighbor_present,
+                    };
+                    model::reconcile_selection(&mut self.ipv6.selected, active_present);
                     self.ipv6.addresses = addresses;
                     self.ipv6.routes = routes;
                     self.ipv6.neighbors = neighbors;
+                    self.ipv6.address_records = address_records;
+                    self.ipv6.route_records = route_records;
+                    self.ipv6.neighbor_records = neighbor_records;
+                    self.ipv6.diagnostics = diagnostics;
                 }
                 UiEvent::Wifi {
                     interfaces,
                     registrations,
                     generation,
+                    records,
+                    registration_records,
+                    registration_diagnostic,
+                    status,
+                    registration_status,
                 } => {
+                    let present: Vec<String> =
+                        interfaces.iter().map(|row| row.id.clone()).collect();
+                    let registration_present: Vec<String> =
+                        registrations.iter().map(|row| row.id.clone()).collect();
+                    self.wifi_records = records;
+                    self.wifi_view.mark_status(status);
+                    model::reconcile_selection(&mut self.wifi_view.selected_id, &present);
+                    self.wifi_registration_records = registration_records;
+                    self.wifi_registration_view.mark_status(registration_status);
+                    model::reconcile_selection(
+                        &mut self.wifi_registration_view.selected_id,
+                        &registration_present,
+                    );
                     self.wifi.interfaces = interfaces;
                     self.wifi.clients = registrations;
                     self.wifi.generation = generation;
+                    self.wifi.registration_diagnostic = registration_diagnostic;
+                }
+                UiEvent::ReferenceResolved {
+                    router_key,
+                    generation,
+                    outcome,
+                } => {
+                    let outcome = *outcome;
+                    let key = model::ReferenceKey {
+                        router_key: router_key.clone(),
+                        kind: outcome.kind(),
+                        reference: outcome.reference().clone(),
+                    };
+                    let kind = key.kind;
+                    let current = router_key == self.reference_router_key()
+                        && self.reference_resolver.router_key() == router_key;
+                    let stored = current
+                        && self.reference_resolver.store_outcome(
+                            key.clone(),
+                            generation,
+                            outcome.clone(),
+                        );
+                    if self
+                        .reference_pending
+                        .as_ref()
+                        .is_some_and(|(pending_key, pending_gen)| {
+                            pending_key == &key && *pending_gen == generation
+                        })
+                    {
+                        self.reference_pending = None;
+                    }
+                    if stored {
+                        self.reference_status = outcome.message();
+                        if let model::ReferenceResolution::Resolved { candidate, .. } = outcome {
+                            self.apply_reference_candidate(kind, *candidate);
+                        }
+                    } else {
+                        self.reference_resolver.finish_lookup(&key, generation);
+                    }
                 }
                 UiEvent::Routing {
                     routes,
@@ -1539,7 +1921,67 @@ impl RustBoxApp {
                     ospf_areas,
                     ospf_neighbors,
                     version,
+                    diagnostics,
+                    typed,
                 } => {
+                    fn mark_from_diagnostic(
+                        view: &mut model::DomainViewState,
+                        diagnostic: Option<&String>,
+                    ) {
+                        let diag = diagnostic.map(String::as_str).unwrap_or_default();
+                        if diag.contains("unsupported") {
+                            view.mark_unsupported();
+                        } else if diag.contains("timed out") {
+                            view.mark_timed_out();
+                        } else if diag.contains("failed") {
+                            view.mark_failed();
+                        } else if diag.contains("(partial)") || diag.contains("completion unknown")
+                        {
+                            view.mark_loaded(false);
+                        } else {
+                            view.mark_loaded(true);
+                        }
+                    }
+                    let route_present: Vec<String> =
+                        routes.iter().map(|row| row.id.clone()).collect();
+                    let bgp_present: Vec<String> = bgp.iter().map(|row| row.id.clone()).collect();
+                    let inst_present: Vec<String> =
+                        ospf_instances.iter().map(|row| row.id.clone()).collect();
+                    let area_present: Vec<String> =
+                        ospf_areas.iter().map(|row| row.id.clone()).collect();
+                    let neighbor_present: Vec<String> =
+                        ospf_neighbors.iter().map(|row| row.id.clone()).collect();
+                    mark_from_diagnostic(&mut self.routing.route_view, diagnostics.first());
+                    mark_from_diagnostic(&mut self.routing.bgp_view, diagnostics.get(1));
+                    mark_from_diagnostic(&mut self.routing.ospf_instance_view, diagnostics.get(2));
+                    mark_from_diagnostic(&mut self.routing.ospf_area_view, diagnostics.get(3));
+                    mark_from_diagnostic(&mut self.routing.ospf_neighbor_view, diagnostics.get(4));
+                    model::reconcile_selection(&mut self.routing.selected_route, &route_present);
+                    model::reconcile_selection(
+                        &mut self.routing.route_view.selected_id,
+                        &route_present,
+                    );
+                    model::reconcile_selection(&mut self.routing.selected_bgp, &bgp_present);
+                    model::reconcile_selection(
+                        &mut self.routing.bgp_view.selected_id,
+                        &bgp_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.routing.ospf_instance_view.selected_id,
+                        &inst_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.routing.ospf_area_view.selected_id,
+                        &area_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.routing.ospf_neighbor_view.selected_id,
+                        &neighbor_present,
+                    );
+                    self.routing.diagnostics = diagnostics;
+                    self.routing.typed = typed
+                        .into_iter()
+                        .collect::<std::collections::HashMap<_, _>>();
                     self.routing.routes = routes;
                     self.routing.bgp = bgp;
                     self.routing.ospf_instances = ospf_instances;
@@ -1553,12 +1995,69 @@ impl RustBoxApp {
                     registrations,
                     provisioning,
                     generation,
+                    radio_records,
+                    provisioning_records,
+                    radio_status,
+                    provisioning_status,
+                    diagnostics,
+                    registration_records,
+                    registration_status,
+                    remote_records,
+                    remote_status,
                 } => {
+                    let radio_present: Vec<String> =
+                        radios.iter().map(|row| row.id.clone()).collect();
+                    let provisioning_present: Vec<String> =
+                        provisioning.iter().map(|row| row.id.clone()).collect();
+                    self.capsman.radio_view.mark_status(radio_status);
+                    self.capsman
+                        .provisioning_view
+                        .mark_status(provisioning_status);
+                    model::reconcile_selection(&mut self.capsman.selected_radio, &radio_present);
+                    model::reconcile_selection(
+                        &mut self.capsman.radio_view.selected_id,
+                        &radio_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.capsman.provisioning_view.selected_id,
+                        &provisioning_present,
+                    );
                     self.capsman.status = status;
                     self.capsman.radios = radios;
                     self.capsman.registrations = registrations;
                     self.capsman.provisioning = provisioning;
                     self.capsman.generation = generation;
+                    self.capsman.radio_records = radio_records;
+                    self.capsman.provisioning_records = provisioning_records;
+                    self.capsman.diagnostics = diagnostics;
+                    self.capsman
+                        .registration_view
+                        .mark_status(registration_status);
+                    self.capsman.remote_view.mark_status(remote_status);
+                    let registration_present: Vec<String> = self
+                        .capsman
+                        .registrations
+                        .iter()
+                        .map(|row| row.id.clone())
+                        .collect();
+                    model::reconcile_selection(
+                        &mut self.capsman.selected_client,
+                        &registration_present,
+                    );
+                    model::reconcile_selection(
+                        &mut self.capsman.registration_view.selected_id,
+                        &registration_present,
+                    );
+                    let remote_present: Vec<String> = remote_records
+                        .iter()
+                        .filter_map(|record| record.id())
+                        .collect();
+                    model::reconcile_selection(
+                        &mut self.capsman.remote_view.selected_id,
+                        &remote_present,
+                    );
+                    self.capsman.registration_records = registration_records;
+                    self.capsman.remote_records = remote_records;
                 }
                 UiEvent::ConfigExport { side, text } => {
                     if side == 0 {
@@ -3694,8 +4193,412 @@ impl RustBoxApp {
         }
     }
 
+    /// Insert a computed cell at the front of every row (first match
+    /// wins in `TableRow::cell`), e.g. a synthesized flags column.
+    fn inject_cell(rows: &mut [model::TableRow], field: &str, values: Vec<String>) {
+        for (row, value) in rows.iter_mut().zip(values) {
+            row.values.insert(0, (field.to_string(), value));
+        }
+    }
+
+    /// Winbox-style flags from exact boolean fields (`X` disabled
+    /// etc.); missing fields contribute nothing.
+    fn typed_flags(
+        record: &rustbox_protocol::domain::DomainRecord,
+        specs: &[(&str, char)],
+    ) -> String {
+        specs
+            .iter()
+            .filter(|(name, _)| record.bool_value(name) == Some(true))
+            .map(|(_, flag)| *flag)
+            .collect()
+    }
+
+    /// Shared typed record table: metadata columns, click-to-sort
+    /// headers, stable `.id` selection, local search/sort state.
+    /// `rows` must already be filtered/sorted via the view state.
+    fn record_table(
+        ui: &mut egui::Ui,
+        grid_id: &str,
+        columns: &[(&str, &str)],
+        rows: &[model::TableRow],
+        view: &mut model::DomainViewState,
+    ) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new(grid_id)
+                .striped(true)
+                .min_col_width(80.0)
+                .show(ui, |ui| {
+                    for (field, label) in columns {
+                        let active = view.sort_field.as_deref() == Some(*field);
+                        let text = if active {
+                            format!("{}{}", label, if view.descending { " ▾" } else { " ▴" })
+                        } else {
+                            (*label).to_string()
+                        };
+                        if ui.button(text).clicked() {
+                            if active {
+                                view.descending = !view.descending;
+                            } else {
+                                view.sort_field = Some((*field).to_string());
+                                view.descending = false;
+                            }
+                        }
+                    }
+                    ui.end_row();
+                    for row in rows {
+                        for (index, (field, _)) in columns.iter().enumerate() {
+                            let text = row.cell(field).unwrap_or("");
+                            if index == 0 {
+                                let response = ui.selectable_label(
+                                    view.selected_id.as_deref() == Some(row.id.as_str()),
+                                    text,
+                                );
+                                if response.clicked() {
+                                    view.selected_id = Some(row.id.clone());
+                                }
+                            } else {
+                                ui.label(text);
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    /// Typed property inspector over one domain record: canonical
+    /// name, formatted value, semantic type, numeric key. Unknown
+    /// fields are shown with their numeric identity, never dropped.
+    fn record_inspector_typed(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        record: &rustbox_protocol::domain::DomainRecord,
+    ) {
+        ui.label(RichText::new(title.to_string()).strong());
+        let mut navigate_to: Option<(&'static str, String)> = None;
+        egui::Grid::new(ui.make_persistent_id(format!("typed-inspector-{title}")))
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("Field");
+                ui.strong("Value");
+                ui.strong("Raw");
+                ui.strong("Type");
+                ui.strong("Key");
+                ui.end_row();
+                for field in &record.record.fields {
+                    let name = field
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("key_{}", field.key_id));
+                    let value = record
+                        .attributes
+                        .get(&name)
+                        .cloned()
+                        .or_else(|| field.formatted(record.clock.as_ref()))
+                        .or_else(|| field.value.as_string())
+                        .unwrap_or_default();
+                    let raw = field.value.as_string().unwrap_or_default();
+                    let ty = match &field.def {
+                        Some(def) => {
+                            let mut text = if def.ui_type.is_empty() {
+                                String::from("-")
+                            } else {
+                                def.ui_type.clone()
+                            };
+                            if def.read_only {
+                                text.push_str(" ro");
+                            }
+                            text
+                        }
+                        None => String::from("unknown"),
+                    };
+                    ui.label(&name);
+                    if (name == "interface" || name == "bridge") && !value.is_empty() {
+                        if ui.button(&value).clicked() {
+                            navigate_to = Some((
+                                if name == "bridge" {
+                                    "bridge"
+                                } else {
+                                    "interface"
+                                },
+                                value.clone(),
+                            ));
+                        }
+                    } else {
+                        ui.label(&value);
+                    }
+                    ui.label(&raw);
+                    ui.label(&ty);
+                    ui.label(format!("{:#x}", field.key_id));
+                    ui.end_row();
+                }
+            });
+        // Exact reference navigation via ReferenceResolver: loaded
+        // records first, otherwise one bounded async lookup. The
+        // outcome is always reported in reference_status.
+        if let Some((kind, target)) = navigate_to {
+            self.navigate_reference(kind, target);
+        }
+        if !self.reference_status.is_empty() {
+            ui.label(RichText::new(self.reference_status.clone()).small().weak());
+        }
+    }
+
+    /// Stable per-router key for reference resolution. Tab identity
+    /// wins while a tab is active; host/port/user is the fallback
+    /// before tab activation.
+    fn reference_router_key(&self) -> String {
+        if let Some(index) = self.active_tab {
+            if let Some(tab) = self.tabs.get(index) {
+                return format!("tab:{}", tab.id);
+            }
+        }
+        format!(
+            "{}:{}:{}",
+            self.connected_host, self.connected_port, self.connected_user
+        )
+    }
+
+    fn loaded_reference_candidates(
+        &self,
+        kind: model::ReferenceKind,
+    ) -> Vec<model::ReferenceCandidate> {
+        fn legacy(id: &str, name: &str) -> model::ReferenceCandidate {
+            model::ReferenceCandidate::new(
+                (!id.is_empty()).then(|| id.to_string()),
+                (!name.is_empty()).then(|| name.to_string()),
+            )
+        }
+        match kind {
+            model::ReferenceKind::Interface => {
+                if !self.interface_records.is_empty() {
+                    self.interface_records
+                        .iter()
+                        .map(model::ReferenceCandidate::from_domain_record)
+                        .collect()
+                } else {
+                    self.interfaces
+                        .iter()
+                        .map(|row| legacy(&row.id, &row.name))
+                        .collect()
+                }
+            }
+            model::ReferenceKind::Bridge => {
+                if !self.bridge_records.is_empty() {
+                    self.bridge_records
+                        .iter()
+                        .map(model::ReferenceCandidate::from_domain_record)
+                        .collect()
+                } else {
+                    self.bridges
+                        .iter()
+                        .map(|row| legacy(&row.id, &row.name))
+                        .collect()
+                }
+            }
+        }
+    }
+
+    fn navigate_reference(&mut self, kind: &str, target: String) {
+        let kind = if kind == "bridge" {
+            model::ReferenceKind::Bridge
+        } else {
+            model::ReferenceKind::Interface
+        };
+        let router_key = self.reference_router_key();
+        let reference = model::ReferenceMatch::auto(target);
+        let candidates = self.loaded_reference_candidates(kind);
+        let outcome = self.reference_resolver.resolve_loaded(
+            router_key.clone(),
+            kind,
+            reference.clone(),
+            &candidates,
+        );
+        let status_text = outcome.message();
+        match outcome {
+            model::ReferenceResolution::Resolved { candidate, .. } => {
+                self.reference_status = status_text;
+                self.apply_reference_candidate(kind, *candidate);
+            }
+            model::ReferenceResolution::Ambiguous { .. } => {
+                self.reference_status = status_text;
+            }
+            model::ReferenceResolution::NotFound { .. } => {
+                self.dispatch_reference_lookup(router_key, kind, reference);
+            }
+            other => {
+                self.reference_status = other.message();
+            }
+        }
+    }
+
+    fn dispatch_reference_lookup(
+        &mut self,
+        router_key: String,
+        kind: model::ReferenceKind,
+        reference: model::ReferenceMatch,
+    ) {
+        let Some(session) = self.session.clone() else {
+            self.reference_status = format!(
+                "Cannot resolve {} reference '{}': no active session",
+                kind.label(),
+                reference.value()
+            );
+            return;
+        };
+        let Some(generation) =
+            self.reference_resolver
+                .begin_lookup(router_key.clone(), kind, reference.clone())
+        else {
+            self.reference_status = format!(
+                "Resolving {} reference '{}'...",
+                kind.label(),
+                reference.value()
+            );
+            return;
+        };
+        self.reference_pending = Some((
+            model::ReferenceKey {
+                router_key: router_key.clone(),
+                kind,
+                reference: reference.clone(),
+            },
+            generation,
+        ));
+        self.reference_status = format!(
+            "Resolving {} reference '{}'...",
+            kind.label(),
+            reference.value()
+        );
+        backend::spawn_reference_lookup(
+            self.runtime.handle(),
+            session,
+            self.ui_tx.clone(),
+            router_key,
+            generation,
+            kind,
+            reference,
+        );
+    }
+
+    fn apply_reference_candidate(
+        &mut self,
+        kind: model::ReferenceKind,
+        candidate: model::ReferenceCandidate,
+    ) {
+        match kind {
+            model::ReferenceKind::Interface => {
+                if let Some(record) = &candidate.record {
+                    if let Some(id) = record.id() {
+                        if let Some(existing) = self
+                            .interface_records
+                            .iter_mut()
+                            .find(|existing| existing.id().as_deref() == Some(id.as_str()))
+                        {
+                            *existing = record.clone();
+                        } else {
+                            self.interface_records.push(record.clone());
+                        }
+                    }
+                }
+                if let Some(attributes) = &candidate.attributes {
+                    let row = model::InterfaceRow::from_attributes(attributes);
+                    if !row.id.is_empty() {
+                        if let Some(existing) = self.interfaces.iter_mut().find(|r| r.id == row.id)
+                        {
+                            *existing = row;
+                        } else {
+                            self.interfaces.push(row);
+                        }
+                    }
+                }
+                let selected = candidate
+                    .id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        candidate.name.as_ref().and_then(|name| {
+                            self.interfaces
+                                .iter()
+                                .find(|row| &row.name == name)
+                                .map(|row| row.id.clone())
+                        })
+                    });
+                if let Some(id) = selected {
+                    self.windows.interfaces = true;
+                    self.selected_interface = Some(id);
+                }
+            }
+            model::ReferenceKind::Bridge => {
+                if let Some(record) = &candidate.record {
+                    if let Some(id) = record.id() {
+                        if let Some(existing) = self
+                            .bridge_records
+                            .iter_mut()
+                            .find(|existing| existing.id().as_deref() == Some(id.as_str()))
+                        {
+                            *existing = record.clone();
+                        } else {
+                            self.bridge_records.push(record.clone());
+                        }
+                    }
+                }
+                if let Some(attributes) = &candidate.attributes {
+                    let row = BridgeRow::from_attributes(attributes);
+                    if !row.id.is_empty() {
+                        if let Some(existing) = self.bridges.iter_mut().find(|r| r.id == row.id) {
+                            *existing = row;
+                        } else {
+                            self.bridges.push(row);
+                        }
+                    }
+                }
+                let selected = candidate
+                    .id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        candidate.name.as_ref().and_then(|name| {
+                            self.bridges
+                                .iter()
+                                .find(|row| &row.name == name)
+                                .map(|row| row.id.clone())
+                        })
+                    });
+                if let Some(id) = selected {
+                    self.windows.bridge = true;
+                    self.bridge_show_ports = false;
+                    self.bridge_view.selected_id = Some(id);
+                }
+            }
+        }
+    }
+
+    /// Shared record property inspector used by management windows.
+    fn record_inspector(&self, ui: &mut egui::Ui, title: &str, fields: &[(&str, String)]) {
+        ui.label(RichText::new(title.to_string()).strong());
+        egui::Grid::new(ui.make_persistent_id(title))
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (label, value) in fields {
+                    ui.strong(*label);
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+    }
+
     fn interfaces_window(&mut self, ctx: &egui::Context, open: &mut bool) {
-        let rows = self.interfaces.clone();
+        let mut rows = self.interfaces.clone();
+        model::sort_interface_rows(&mut rows, self.interface_sort);
+        let rows: Vec<InterfaceRow> = model::filter_interface_rows(&rows, &self.interface_search)
+            .into_iter()
+            .cloned()
+            .collect();
         let traffic = self.traffic.clone();
         let mut selected = self.selected_interface.clone();
         let mut toggle: Option<(String, bool)> = None;
@@ -3730,6 +4633,35 @@ impl RustBoxApp {
                 ui.horizontal(|ui| {
                     if ui.button("Refresh").clicked() {
                         refresh = true;
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.interface_search)
+                            .hint_text("Search name/type/MAC/id"),
+                    );
+                    for (label, key) in [
+                        ("Name", model::InterfaceSortKey::Name),
+                        ("Type", model::InterfaceSortKey::Type),
+                        ("MAC", model::InterfaceSortKey::Mac),
+                    ] {
+                        if ui
+                            .selectable_label(self.interface_sort == key, label)
+                            .clicked()
+                        {
+                            self.interface_sort = key;
+                        }
+                    }
+                    if !self.interfaces_complete {
+                        ui.label(RichText::new("Partial results").strong());
+                    }
+                    if let Some(updated_at) = self.interfaces_updated_at {
+                        ui.label(
+                            RichText::new(format!(
+                                "updated {}s ago",
+                                updated_at.elapsed().as_secs()
+                            ))
+                            .small()
+                            .weak(),
+                        );
                     }
                     if ui.button("Copy CSV").clicked() {
                         self.copy_table_csv(
@@ -3766,6 +4698,35 @@ impl RustBoxApp {
                         } else {
                             ui.label("Waiting for traffic samples...");
                         }
+                        ui.separator();
+                    }
+                }
+
+                if let Some(selected_interface) = &selected {
+                    if let Some(typed) = self
+                        .interface_records
+                        .iter()
+                        .find(|record| record.id().as_deref() == Some(selected_interface.as_str()))
+                        .cloned()
+                    {
+                        self.record_inspector_typed(ui, "Interface", &typed);
+                        ui.separator();
+                    } else if let Some(row) = rows.iter().find(|row| &row.id == selected_interface)
+                    {
+                        self.record_inspector(
+                            ui,
+                            "Interface",
+                            &[
+                                ("Name", row.name.clone()),
+                                ("Type", row.kind.clone()),
+                                ("MAC", row.mac.clone()),
+                                ("MTU", row.mtu.clone()),
+                                ("L2 MTU", row.l2mtu.clone()),
+                                ("Running", row.running.to_string()),
+                                ("Disabled", row.disabled.to_string()),
+                                ("ID", row.id.clone()),
+                            ],
+                        );
                         ui.separator();
                     }
                 }
@@ -3860,6 +4821,15 @@ impl RustBoxApp {
                     if ui.button("Add").clicked() {
                         self.address_form.open = !self.address_form.open;
                     }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.address_view.search)
+                            .hint_text("Search address/interface/comment"),
+                    );
+                    let status = self.address_view.status(rows.len());
+                    ui.label(RichText::new(status.label()).small().weak());
+                    if let Some(fresh) = self.address_view.freshness() {
+                        ui.label(RichText::new(fresh).small().weak());
+                    }
 
                     let current = selected
                         .as_ref()
@@ -3933,33 +4903,61 @@ impl RustBoxApp {
                 }
 
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("address-rows")
-                        .striped(true)
-                        .min_col_width(80.0)
-                        .show(ui, |ui| {
-                            ui.strong("X");
-                            ui.strong("Address");
-                            ui.strong("Network");
-                            ui.strong("Interface");
-                            ui.strong("Comment");
-                            ui.end_row();
-
-                            for row in &rows {
-                                let flag = if row.disabled { "X" } else { "" };
-                                let response =
-                                    ui.selectable_label(selected.as_deref() == Some(&row.id), flag);
-                                if response.clicked() {
-                                    selected = Some(row.id.clone());
-                                }
-                                ui.label(&row.address);
-                                ui.label(&row.network);
-                                ui.label(&row.interface);
-                                ui.label(&row.comment);
-                                ui.end_row();
-                            }
-                        });
-                });
+                let table_rows = if self.address_records.is_empty() {
+                    rows.iter()
+                        .map(|row| model::TableRow {
+                            id: row.id.clone(),
+                            values: vec![
+                                (
+                                    String::from("disabled"),
+                                    if row.disabled {
+                                        String::from("X")
+                                    } else {
+                                        String::new()
+                                    },
+                                ),
+                                (String::from("address"), row.address.clone()),
+                                (String::from("network"), row.network.clone()),
+                                (String::from("interface"), row.interface.clone()),
+                                (String::from("comment"), row.comment.clone()),
+                            ],
+                        })
+                        .collect()
+                } else {
+                    model::table_rows(&self.address_records)
+                };
+                let visible = model::visible_table_rows(
+                    &table_rows,
+                    &self.address_view,
+                    &["address", "network", "interface", "comment"],
+                );
+                Self::record_table(
+                    ui,
+                    "address-rows",
+                    &[
+                        ("disabled", "X"),
+                        ("address", "Address"),
+                        ("network", "Network"),
+                        ("interface", "Interface"),
+                        ("comment", "Comment"),
+                    ],
+                    &visible,
+                    &mut self.address_view,
+                );
+                if let Some(id) = self.address_view.selected_id.clone() {
+                    selected = Some(id);
+                }
+                if let Some(sel) = &selected {
+                    if let Some(record) = self
+                        .address_records
+                        .iter()
+                        .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                        .cloned()
+                    {
+                        ui.separator();
+                        self.record_inspector_typed(ui, "IP Address", &record);
+                    }
+                }
             });
         if let Some(inner) = window_response {
             self.track_geometry("IP Addresses", inner.response.rect, *open);
@@ -4023,6 +5021,15 @@ impl RustBoxApp {
                     if ui.button("Add").clicked() {
                         self.route_form.open = !self.route_form.open;
                     }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.route_view.search)
+                            .hint_text("Search dst/gateway/table"),
+                    );
+                    let status = self.route_view.status(rows.len());
+                    ui.label(RichText::new(status.label()).small().weak());
+                    if let Some(fresh) = self.route_view.freshness() {
+                        ui.label(RichText::new(fresh).small().weak());
+                    }
                     if ui
                         .add_enabled(selected.is_some(), egui::Button::new("Remove"))
                         .clicked()
@@ -4058,34 +5065,74 @@ impl RustBoxApp {
                 }
 
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("route-rows")
-                        .striped(true)
-                        .min_col_width(80.0)
-                        .show(ui, |ui| {
-                            ui.strong("Flags");
-                            ui.strong("Dst Address");
-                            ui.strong("Gateway");
-                            ui.strong("Distance");
-                            ui.strong("Routing Table");
-                            ui.end_row();
-
-                            for row in &rows {
-                                let response = ui.selectable_label(
-                                    selected.as_deref() == Some(&row.id),
-                                    row.flags(),
-                                );
-                                if response.clicked() {
-                                    selected = Some(row.id.clone());
-                                }
-                                ui.label(&row.dst_address);
-                                ui.label(&row.gateway);
-                                ui.label(&row.distance);
-                                ui.label(&row.routing_table);
-                                ui.end_row();
-                            }
-                        });
-                });
+                let table_rows = if self.route_records.is_empty() {
+                    rows.iter()
+                        .map(|row| model::TableRow {
+                            id: row.id.clone(),
+                            values: vec![
+                                (String::from("flags"), row.flags()),
+                                (String::from("dst-address"), row.dst_address.clone()),
+                                (String::from("gateway"), row.gateway.clone()),
+                                (String::from("distance"), row.distance.clone()),
+                                (String::from("routing-table"), row.routing_table.clone()),
+                            ],
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    let mut typed = model::table_rows(&self.route_records);
+                    let flags = self
+                        .route_records
+                        .iter()
+                        .map(|record| {
+                            Self::typed_flags(
+                                record,
+                                &[
+                                    ("active", 'A'),
+                                    ("static", 'S'),
+                                    ("dynamic", 'D'),
+                                    ("disabled", 'X'),
+                                ],
+                            )
+                        })
+                        .collect();
+                    Self::inject_cell(&mut typed, "flags", flags);
+                    typed
+                };
+                if self.route_view.selected_id.is_none() {
+                    self.route_view.selected_id = selected.clone();
+                }
+                let visible = model::visible_table_rows(
+                    &table_rows,
+                    &self.route_view,
+                    &["dst-address", "gateway", "routing-table"],
+                );
+                Self::record_table(
+                    ui,
+                    "route-rows",
+                    &[
+                        ("flags", "Flags"),
+                        ("dst-address", "Dst Address"),
+                        ("gateway", "Gateway"),
+                        ("distance", "Distance"),
+                        ("routing-table", "Routing Table"),
+                    ],
+                    &visible,
+                    &mut self.route_view,
+                );
+                if let Some(id) = self.route_view.selected_id.clone() {
+                    selected = Some(id);
+                }
+                if let Some(sel) = &selected {
+                    if let Some(record) = self
+                        .route_records
+                        .iter()
+                        .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                        .cloned()
+                    {
+                        ui.separator();
+                        self.record_inspector_typed(ui, "Route", &record);
+                    }
+                }
             });
         if let Some(inner) = window_response {
             self.track_geometry("IP Routes", inner.response.rect, *open);
@@ -4149,6 +5196,8 @@ impl RustBoxApp {
                     {
                         self.firewall_chain = FirewallChain::Filter;
                         self.selected_firewall = None;
+                        self.firewall_view.selected_id = None;
+                        self.firewall_view.unsupported = false;
                         self.firewall_refresh(self.firewall_chain);
                     }
                     if ui
@@ -4157,6 +5206,9 @@ impl RustBoxApp {
                     {
                         self.firewall_chain = FirewallChain::Nat;
                         self.selected_firewall = None;
+                        self.firewall_view.selected_id = None;
+                        self.firewall_view.unsupported = false;
+                        self.firewall_view.failed = false;
                         self.firewall_refresh(self.firewall_chain);
                     }
                     if ui
@@ -4165,10 +5217,22 @@ impl RustBoxApp {
                     {
                         self.firewall_chain = FirewallChain::Mangle;
                         self.selected_firewall = None;
+                        self.firewall_view.selected_id = None;
+                        self.firewall_view.unsupported = false;
                         self.firewall_refresh(self.firewall_chain);
                     }
                 });
                 ui.separator();
+
+                if self.firewall_view.unsupported && self.firewall_chain == FirewallChain::Nat {
+                    ui.label(
+                        RichText::new(
+                            "NAT: unsupported in JG catalog (no verified handler resolves in the live catalog).",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
 
                 let path = rustbox_protocol::commands::firewall_path(self.firewall_chain);
                 let rules = self.firewall_rules.get(path).cloned().unwrap_or_default();
@@ -4186,6 +5250,15 @@ impl RustBoxApp {
                     }
                     if ui.button("Add").clicked() {
                         self.firewall_form.open = !self.firewall_form.open;
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.firewall_view.search)
+                            .hint_text("Search chain/action/protocol/comment"),
+                    );
+                    let status = self.firewall_view.status(rules.len());
+                    ui.label(RichText::new(status.label()).small().weak());
+                    if let Some(fresh) = self.firewall_view.freshness() {
+                        ui.label(RichText::new(fresh).small().weak());
                     }
 
                     let current_idx = selected
@@ -4293,47 +5366,87 @@ impl RustBoxApp {
                 }
 
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("firewall-rows")
-                        .striped(true)
-                        .min_col_width(54.0)
-                        .show(ui, |ui| {
-                            ui.strong("#");
-                            ui.strong("Flags");
-                            ui.strong("Chain");
-                            ui.strong("Action");
-                            ui.strong("Protocol");
-                            ui.strong("Src Address");
-                            ui.strong("Dst Address");
-                            ui.strong("Dst Port");
-                            ui.strong("Bytes");
-                            ui.strong("Packets");
-                            ui.strong("Comment");
-                            ui.end_row();
-
-                            for rule in &rules {
-                                ui.label(rule.index.to_string());
-                                let response = ui.selectable_label(
-                                    selected.as_deref() == Some(&rule.id),
-                                    rule.flags(),
-                                );
-                                if response.clicked() {
-                                    selected = Some(rule.id.clone());
-                                }
-                                ui.label(&rule.chain);
-                                ui.label(&rule.action);
-                                ui.label(&rule.protocol);
-                                ui.label(&rule.src_address);
-                                ui.label(&rule.dst_address);
-                                ui.label(&rule.dst_port);
-                                ui.label(&rule.bytes);
-                                ui.label(&rule.packets);
-                                ui.label(&rule.comment);
-                                ui.end_row();
-                            }
-                        });
-                });
-
+                let typed_records = self
+                    .firewall_records
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_default();
+                let table_rows = if typed_records.is_empty() {
+                    rules
+                        .iter()
+                        .map(|rule| model::TableRow {
+                            id: rule.id.clone(),
+                            values: vec![
+                                (String::from("index"), rule.index.to_string()),
+                                (String::from("flags"), rule.flags()),
+                                (String::from("chain"), rule.chain.clone()),
+                                (String::from("action"), rule.action.clone()),
+                                (String::from("protocol"), rule.protocol.clone()),
+                                (String::from("src-address"), rule.src_address.clone()),
+                                (String::from("dst-address"), rule.dst_address.clone()),
+                                (String::from("dst-port"), rule.dst_port.clone()),
+                                (String::from("bytes"), rule.bytes.clone()),
+                                (String::from("packets"), rule.packets.clone()),
+                                (String::from("comment"), rule.comment.clone()),
+                            ],
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    let mut typed = model::table_rows(&typed_records);
+                    let flags = typed_records
+                        .iter()
+                        .map(|record| {
+                            Self::typed_flags(
+                                record,
+                                &[("disabled", 'X'), ("invalid", 'I'), ("dynamic", 'D')],
+                            )
+                        })
+                        .collect();
+                    Self::inject_cell(&mut typed, "flags", flags);
+                    let indexes = (0..typed_records.len()).map(|i| i.to_string()).collect();
+                    Self::inject_cell(&mut typed, "index", indexes);
+                    typed
+                };
+                if self.firewall_view.selected_id.is_none() {
+                    self.firewall_view.selected_id = selected.clone();
+                }
+                let visible = model::visible_table_rows(
+                    &table_rows,
+                    &self.firewall_view,
+                    &["chain", "action", "protocol", "src-address", "dst-address", "comment"],
+                );
+                Self::record_table(
+                    ui,
+                    "firewall-rows",
+                    &[
+                        ("index", "#"),
+                        ("flags", "Flags"),
+                        ("chain", "Chain"),
+                        ("action", "Action"),
+                        ("protocol", "Protocol"),
+                        ("src-address", "Src Address"),
+                        ("dst-address", "Dst Address"),
+                        ("dst-port", "Dst Port"),
+                        ("bytes", "Bytes"),
+                        ("packets", "Packets"),
+                        ("comment", "Comment"),
+                    ],
+                    &visible,
+                    &mut self.firewall_view,
+                );
+                if let Some(id) = self.firewall_view.selected_id.clone() {
+                    selected = Some(id);
+                }
+                if let Some(sel) = &selected {
+                    if let Some(record) = typed_records
+                        .iter()
+                        .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                        .cloned()
+                    {
+                        ui.separator();
+                        self.record_inspector_typed(ui, "Firewall Rule", &record);
+                    }
+                }
                 self.selected_firewall = selected.clone();
                 if refresh {
                     self.firewall_refresh(self.firewall_chain);
@@ -4504,6 +5617,15 @@ impl RustBoxApp {
                     if ui.button("Export CSV").clicked() {
                         self.export_table_csv("dhcp-leases", &lease_headers, &lease_csv);
                     }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.lease_view.search)
+                            .hint_text("Search address/MAC/host/server/status"),
+                    );
+                    let status = self.lease_view.status(rows.len());
+                    ui.label(RichText::new(status.label()).small().weak());
+                    if let Some(fresh) = self.lease_view.freshness() {
+                        ui.label(RichText::new(fresh).small().weak());
+                    }
                     let current = selected
                         .as_ref()
                         .and_then(|id| rows.iter().find(|row| &row.id == id));
@@ -4534,39 +5656,75 @@ impl RustBoxApp {
                     }
                 });
                 ui.separator();
-
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("dhcp-rows")
-                        .striped(true)
-                        .min_col_width(70.0)
-                        .show(ui, |ui| {
-                            ui.strong("Flag");
-                            ui.strong("Address");
-                            ui.strong("MAC");
-                            ui.strong("Host Name");
-                            ui.strong("Server");
-                            ui.strong("Status");
-                            ui.strong("Expires After");
-                            ui.end_row();
-
-                            for row in &rows {
-                                let response = ui.selectable_label(
-                                    selected.as_deref() == Some(&row.id),
-                                    row.flag(),
-                                );
-                                if response.clicked() {
-                                    selected = Some(row.id.clone());
-                                }
-                                ui.label(&row.address);
-                                ui.label(&row.mac_address);
-                                ui.label(&row.host_name);
-                                ui.label(&row.server);
-                                ui.label(&row.status);
-                                ui.label(&row.expires_after);
-                                ui.end_row();
+                let table_rows = if self.lease_records.is_empty() {
+                    rows.iter()
+                        .map(|row| model::TableRow {
+                            id: row.id.clone(),
+                            values: vec![
+                                (String::from("flag"), row.flag().to_string()),
+                                (String::from("address"), row.address.clone()),
+                                (String::from("mac-address"), row.mac_address.clone()),
+                                (String::from("host-name"), row.host_name.clone()),
+                                (String::from("server"), row.server.clone()),
+                                (String::from("status"), row.status.clone()),
+                                (String::from("expires-after"), row.expires_after.clone()),
+                            ],
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    let mut typed = model::table_rows(&self.lease_records);
+                    let flags = self
+                        .lease_records
+                        .iter()
+                        .map(|record| {
+                            if record.bool_value("dynamic") == Some(true) {
+                                "D"
+                            } else {
+                                "S"
                             }
-                        });
-                });
+                            .to_string()
+                        })
+                        .collect();
+                    Self::inject_cell(&mut typed, "flag", flags);
+                    typed
+                };
+                if self.lease_view.selected_id.is_none() {
+                    self.lease_view.selected_id = selected.clone();
+                }
+                let visible = model::visible_table_rows(
+                    &table_rows,
+                    &self.lease_view,
+                    &["address", "mac-address", "host-name", "server", "status"],
+                );
+                Self::record_table(
+                    ui,
+                    "dhcp-rows",
+                    &[
+                        ("flag", "Flag"),
+                        ("address", "Address"),
+                        ("mac-address", "MAC"),
+                        ("host-name", "Host Name"),
+                        ("server", "Server"),
+                        ("status", "Status"),
+                        ("expires-after", "Expires After"),
+                    ],
+                    &visible,
+                    &mut self.lease_view,
+                );
+                if let Some(id) = self.lease_view.selected_id.clone() {
+                    selected = Some(id);
+                }
+                if let Some(sel) = &selected {
+                    if let Some(record) = self
+                        .lease_records
+                        .iter()
+                        .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                        .cloned()
+                    {
+                        ui.separator();
+                        self.record_inspector_typed(ui, "DHCP Lease", &record);
+                    }
+                }
 
                 self.selected_lease = selected;
                 if refresh {
@@ -4601,51 +5759,162 @@ impl RustBoxApp {
                     }
                     ui.selectable_value(&mut self.bridge_show_ports, false, "Bridge");
                     ui.selectable_value(&mut self.bridge_show_ports, true, "Ports");
+                    if self.bridge_show_ports {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.bridge_port_view.search)
+                                .hint_text("Search interface/bridge"),
+                        );
+                        let status = self.bridge_port_view.status(self.bridge_ports.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.bridge_port_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.bridge_view.search)
+                                .hint_text("Search bridge name/MAC"),
+                        );
+                        let status = self.bridge_view.status(self.bridges.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.bridge_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
                 });
                 ui.separator();
 
                 if self.bridge_show_ports {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("bridge-port-rows")
-                            .striped(true)
-                            .min_col_width(80.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Interface");
-                                ui.strong("Bridge");
-                                ui.strong("PVID");
-                                ui.strong("HW");
-                                ui.end_row();
-
-                                for row in &self.bridge_ports {
-                                    ui.label(if row.disabled { "X" } else { "" });
-                                    ui.label(&row.interface);
-                                    ui.label(&row.bridge);
-                                    ui.label(&row.pvid);
-                                    ui.label(&row.hw);
-                                    ui.end_row();
+                    let table_rows = if self.bridge_port_records.is_empty() {
+                        self.bridge_ports
+                            .iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (
+                                        String::from("disabled"),
+                                        if row.disabled {
+                                            String::from("X")
+                                        } else {
+                                            String::new()
+                                        },
+                                    ),
+                                    (String::from("interface"), row.interface.clone()),
+                                    (String::from("bridge"), row.bridge.clone()),
+                                    (String::from("pvid"), row.pvid.clone()),
+                                    (String::from("hw"), row.hw.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.bridge_port_records);
+                        let disabled = self
+                            .bridge_port_records
+                            .iter()
+                            .map(|record| {
+                                if record.bool_value("disabled") == Some(true) {
+                                    "X"
+                                } else {
+                                    ""
                                 }
-                            });
-                    });
+                                .to_string()
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "disabled", disabled);
+                        typed
+                    };
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.bridge_port_view,
+                        &["interface", "bridge"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "bridge-port-rows",
+                        &[
+                            ("disabled", "X"),
+                            ("interface", "Interface"),
+                            ("bridge", "Bridge"),
+                            ("pvid", "PVID"),
+                            ("hw", "HW"),
+                        ],
+                        &visible,
+                        &mut self.bridge_port_view,
+                    );
+                    if let Some(sel) = self.bridge_port_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .bridge_port_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Bridge Port", &record);
+                        }
+                    }
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("bridge-rows")
-                            .striped(true)
-                            .min_col_width(80.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Name");
-                                ui.strong("MAC Address");
-                                ui.end_row();
-
-                                for row in &self.bridges {
-                                    ui.label(if row.disabled { "X" } else { "" });
-                                    ui.label(&row.name);
-                                    ui.label(&row.mac);
-                                    ui.end_row();
+                    let table_rows = if self.bridge_records.is_empty() {
+                        self.bridges
+                            .iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (
+                                        String::from("disabled"),
+                                        if row.disabled {
+                                            String::from("X")
+                                        } else {
+                                            String::new()
+                                        },
+                                    ),
+                                    (String::from("name"), row.name.clone()),
+                                    (String::from("mac-address"), row.mac.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.bridge_records);
+                        let disabled = self
+                            .bridge_records
+                            .iter()
+                            .map(|record| {
+                                if record.bool_value("disabled") == Some(true) {
+                                    "X"
+                                } else {
+                                    ""
                                 }
-                            });
-                    });
+                                .to_string()
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "disabled", disabled);
+                        typed
+                    };
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.bridge_view,
+                        &["name", "mac-address"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "bridge-rows",
+                        &[
+                            ("disabled", "X"),
+                            ("name", "Name"),
+                            ("mac-address", "MAC Address"),
+                        ],
+                        &visible,
+                        &mut self.bridge_view,
+                    );
+                    if let Some(sel) = self.bridge_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .bridge_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Bridge", &record);
+                        }
+                    }
                 }
 
                 if refresh {
@@ -4699,36 +5968,210 @@ impl RustBoxApp {
                             .small()
                             .weak(),
                     );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.file_view.search)
+                            .hint_text("Search file name/type/size"),
+                    );
+                    let status = self.file_view.status(rows.len());
+                    ui.label(RichText::new(status.label()).small().weak());
+                    if let Some(fresh) = self.file_view.freshness() {
+                        ui.label(RichText::new(fresh).small().weak());
+                    }
+                    ui.selectable_value(&mut self.file_tree_mode, false, "Flat");
+                    ui.selectable_value(&mut self.file_tree_mode, true, "Tree");
+                    if self.file_tree_mode {
+                        if ui.button("Expand all").clicked() {
+                            self.file_collapsed.clear();
+                        }
+                        if ui.button("Collapse all").clicked() {
+                            self.file_collapsed = self
+                                .file_tree
+                                .nodes
+                                .values()
+                                .filter(|node| !node.children.is_empty())
+                                .map(|node| node.id.clone())
+                                .collect();
+                        }
+                    }
                 });
                 ui.separator();
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("file-rows")
-                        .striped(true)
-                        .min_col_width(80.0)
-                        .show(ui, |ui| {
-                            ui.strong("Name");
-                            ui.strong("Type");
-                            ui.strong("Size");
-                            ui.strong("Creation Time");
-                            ui.end_row();
-
-                            for row in &rows {
-                                let response = ui.selectable_label(
-                                    selected.as_deref() == Some(&row.id),
-                                    &row.name,
-                                );
-                                if response.clicked() {
-                                    selected = Some(row.id.clone());
+                if self.file_tree_mode && !self.file_records.is_empty() {
+                    if self.file_view.loaded && !self.file_view.complete {
+                        ui.label(
+                            RichText::new(
+                                "Partial collection — tree may be incomplete; missing parents may be artifacts",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    if !self.file_tree.orphans.is_empty()
+                        || !self.file_tree.cycles.is_empty()
+                        || !self.file_tree.duplicates.is_empty()
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "tree problems: {} orphan(s), {} cycle(s), {} duplicate(s)",
+                                self.file_tree.orphans.len(),
+                                self.file_tree.cycles.len(),
+                                self.file_tree.duplicates.len()
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    let visible_ids = model::visible_file_tree_ids(
+                        &self.file_tree,
+                        &self.file_collapsed,
+                        &self.file_view.search.clone(),
+                    );
+                    let mut toggles: Vec<String> = Vec::new();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for id in &visible_ids {
+                            let Some(node) = self.file_tree.nodes.get(id).cloned() else {
+                                continue;
+                            };
+                            ui.horizontal(|ui| {
+                                ui.add_space(node.depth as f32 * 18.0);
+                                let is_dir = node.subtype == Some(5);
+                                if is_dir && !node.children.is_empty() {
+                                    let glyph = if self.file_collapsed.contains(&node.id) {
+                                        "\u{25b8}"
+                                    } else {
+                                        "\u{25be}"
+                                    };
+                                    if ui.small_button(glyph).clicked() {
+                                        toggles.push(node.id.clone());
+                                    }
+                                } else {
+                                    ui.label("\u{00b7}");
                                 }
-                                ui.label(&row.kind);
-                                ui.label(format_size(&row.size));
-                                ui.label(&row.creation_time);
-                                ui.end_row();
-                            }
-                        });
-                });
-
+                                let label =
+                                    format!("{} ({})", node.name, node.subtype_label);
+                                if ui
+                                    .selectable_label(
+                                        selected.as_deref() == Some(id.as_str()),
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    selected = Some(id.clone());
+                                }
+                            });
+                        }
+                        if !self.file_tree.cycles.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "cycles (not shown in tree): {}",
+                                    self.file_tree.cycles.join(", ")
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                    });
+                    for id in toggles {
+                        if !self.file_collapsed.remove(&id) {
+                            self.file_collapsed.insert(id);
+                        }
+                    }
+                    if let Some(id) = &selected {
+                        self.file_view.selected_id = Some(id.clone());
+                        if let Some(record) = self
+                            .file_records
+                            .iter()
+                            .enumerate()
+                            .find(|(index, record)| {
+                                model::file_tree_record_id(record, *index) == *id
+                            })
+                            .map(|(_, record)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "File", &record);
+                        }
+                    }
+                } else {
+                    let table_rows = if self.file_records.is_empty() {
+                        rows.iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (String::from("file-name"), row.name.clone()),
+                                    (String::from("type-label"), row.kind.clone()),
+                                    (String::from("size"), format_size(&row.size)),
+                                    (String::from("last-modified"), row.creation_time.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.file_records);
+                        let labels = self
+                            .file_records
+                            .iter()
+                            .map(|record| match record.u64_value("type") {
+                                Some(0) => String::from("Text"),
+                                Some(1) => String::from("Package"),
+                                Some(2) => String::from("Backup"),
+                                Some(3) => String::from("Script"),
+                                Some(4) => String::from("Support Info"),
+                                Some(5) => String::from("Directory"),
+                                Some(6) => String::from("SSH Key"),
+                                Some(9) => String::from("Store"),
+                                Some(other) => other.to_string(),
+                                None => record.value("type").unwrap_or_default(),
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "type-label", labels);
+                        // Row identity must match tree identity
+                        // (File2 `id` field) so selection/inspector
+                        // work when FE `.id` is absent.
+                        for (row, (index, record)) in typed
+                            .iter_mut()
+                            .zip(self.file_records.iter().enumerate())
+                        {
+                            row.id = model::file_tree_record_id(record, index);
+                        }
+                        typed
+                    };
+                    if self.file_view.selected_id.is_none() {
+                        self.file_view.selected_id = selected.clone();
+                    }
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.file_view,
+                        &["file-name", "type-label", "size"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "file-rows",
+                        &[
+                            ("file-name", "Name"),
+                            ("type-label", "Type"),
+                            ("size", "Size"),
+                            ("last-modified", "Creation Time"),
+                        ],
+                        &visible,
+                        &mut self.file_view,
+                    );
+                    if let Some(id) = self.file_view.selected_id.clone() {
+                        selected = Some(id);
+                    }
+                    if let Some(sel) = &selected {
+                        if let Some(record) = self
+                            .file_records
+                            .iter()
+                            .enumerate()
+                            .find(|(index, record)| {
+                                model::file_tree_record_id(record, *index) == *sel
+                            })
+                            .map(|(_, record)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "File", &record);
+                        }
+                    }
+                }
                 self.selected_file = selected;
                 if refresh {
                     self.refresh(RefreshKind::Files);
@@ -4994,6 +6437,11 @@ impl RustBoxApp {
             .show(ctx, |ui| {
                 let rows = self.queue_rows.clone();
                 let mut selected = self.selected_queue.clone();
+                if self.queue_view.loaded {
+                    if let Some(id) = &self.queue_view.selected_id {
+                        selected = Some(id.clone());
+                    }
+                }
                 let mut refresh = false;
                 let mut action: Option<(Vec<u8>, &'static str)> = None;
                 let mut submit_add = false;
@@ -5011,13 +6459,38 @@ impl RustBoxApp {
                         .and_then(|id| rows.iter().find(|row| &row.id == id));
                     let enabled = current.is_some();
                     let disabled = current.map(|row| row.disabled).unwrap_or(false);
-                    if ui
+                    // Typed disabled state comes from the FE0008
+                    // inactive flag (controlled lab differential,
+                    // M21). The toggle is enabled only when the
+                    // selected typed record actually carries it;
+                    // unknown state stays guarded, never synthetic.
+                    let typed_disabled_known = if self.queue_view.loaded {
+                        match &selected {
+                            Some(id) => {
+                                let candidate_rows = model::table_rows(&self.queue_records);
+                                self.queue_records
+                                    .iter()
+                                    .zip(candidate_rows.iter())
+                                    .find(|(_, row)| &row.id == id)
+                                    .is_some_and(|(record, _)| {
+                                        model::queue_disabled_state(record).is_some()
+                                    })
+                            }
+                            None => false,
+                        }
+                    } else {
+                        true
+                    };
+                    let toggle_enabled = enabled && typed_disabled_known;
+                    let toggle_response = ui
                         .add_enabled(
-                            enabled,
+                            toggle_enabled,
                             egui::Button::new(if disabled { "Enable" } else { "Disable" }),
                         )
-                        .clicked()
-                    {
+                        .on_disabled_hover_text(
+                            "disabled state unknown for this record (FE0008 flag absent)",
+                        );
+                    if toggle_response.clicked() {
                         if let Some(row) = current {
                             let command = if row.disabled {
                                 "/queue/simple/enable"
@@ -5046,6 +6519,17 @@ impl RustBoxApp {
                         }
                     }
                     ui.label(RichText::new("1s live rates").small().weak());
+                    if self.queue_view.loaded {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.queue_view.search)
+                                .hint_text("Search name/target"),
+                        );
+                        let status = self.queue_view.status(self.queue_records.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.queue_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
                 });
 
                 if self.queue_form.open {
@@ -5088,37 +6572,77 @@ impl RustBoxApp {
                     return;
                 }
 
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("queue-rows")
-                        .striped(true)
-                        .min_col_width(70.0)
-                        .show(ui, |ui| {
-                            ui.strong("X");
-                            ui.strong("Name");
-                            ui.strong("Target");
-                            ui.strong("Max Limit");
-                            ui.strong("Rate Up");
-                            ui.strong("Rate Down");
-                            ui.strong("Bytes");
-                            ui.end_row();
-
-                            for row in &rows {
-                                let flag = if row.disabled { "X" } else { "" };
-                                let response =
-                                    ui.selectable_label(selected.as_deref() == Some(&row.id), flag);
-                                if response.clicked() {
-                                    selected = Some(row.id.clone());
-                                }
-                                ui.label(&row.name);
-                                ui.label(&row.target);
-                                ui.label(&row.max_limit);
-                                ui.label(&row.rate_up);
-                                ui.label(&row.rate_down);
-                                ui.label(format_size(&row.bytes));
+                if self.queue_view.loaded {
+                    let all_queue_rows = model::table_rows(&self.queue_records);
+                    let visible = model::visible_table_rows(
+                        &all_queue_rows,
+                        &self.queue_view,
+                        &["name", "target"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "queue-rows",
+                        &[
+                            ("name", "Name"),
+                            ("target", "Target"),
+                            ("upload-max-limit", "Up Limit"),
+                            ("download-max-limit", "Down Limit"),
+                            ("upload-avg-rate", "Rate Up"),
+                            ("download-avg-rate", "Rate Down"),
+                            ("total-bytes", "Bytes"),
+                            ("disabled", "Disabled"),
+                        ],
+                        &visible,
+                        &mut self.queue_view,
+                    );
+                    selected = self.queue_view.selected_id.clone().or(selected);
+                    if let Some(id) = &selected {
+                        if let Some(record) = self
+                            .queue_records
+                            .iter()
+                            .zip(all_queue_rows.iter())
+                            .find(|(_, row)| &row.id == id)
+                            .map(|(record, _)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Simple Queue", &record);
+                        }
+                    }
+                } else {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Grid::new("queue-rows-legacy")
+                            .striped(true)
+                            .min_col_width(70.0)
+                            .show(ui, |ui| {
+                                ui.strong("X");
+                                ui.strong("Name");
+                                ui.strong("Target");
+                                ui.strong("Max Limit");
+                                ui.strong("Rate Up");
+                                ui.strong("Rate Down");
+                                ui.strong("Bytes");
                                 ui.end_row();
-                            }
-                        });
-                });
+
+                                for row in &rows {
+                                    let flag = if row.disabled { "X" } else { "" };
+                                    let response = ui.selectable_label(
+                                        selected.as_deref() == Some(&row.id),
+                                        flag,
+                                    );
+                                    if response.clicked() {
+                                        selected = Some(row.id.clone());
+                                    }
+                                    ui.label(&row.name);
+                                    ui.label(&row.target);
+                                    ui.label(&row.max_limit);
+                                    ui.label(&row.rate_up);
+                                    ui.label(&row.rate_down);
+                                    ui.label(format_size(&row.bytes));
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                }
 
                 self.selected_queue = selected;
                 if refresh {
@@ -5198,6 +6722,11 @@ impl RustBoxApp {
                 if self.wireguard_show_peers {
                     let rows = self.wireguard_peers.clone();
                     let mut selected = self.selected_wg_peer.clone();
+                    if self.wg_peer_view.loaded {
+                        if let Some(id) = &self.wg_peer_view.selected_id {
+                            selected = Some(id.clone());
+                        }
+                    }
 
                     ui.horizontal(|ui| {
                         if ui.button("Add Peer").clicked() {
@@ -5246,45 +6775,98 @@ impl RustBoxApp {
                     }
 
                     ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("wireguard-peer-rows")
-                            .striped(true)
-                            .min_col_width(60.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Interface");
-                                ui.strong("Public Key");
-                                ui.strong("Endpoint");
-                                ui.strong("Allowed Address");
-                                ui.strong("Last Handshake");
-                                ui.strong("Rx");
-                                ui.strong("Tx");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let flag = if row.disabled { "X" } else { "" };
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        flag,
-                                    );
-                                    if response.clicked() {
-                                        selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.interface);
-                                    ui.label(&row.public_key);
-                                    ui.label(&row.endpoint_address);
-                                    ui.label(&row.allowed_address);
-                                    ui.label(&row.last_handshake);
-                                    ui.label(&row.rx);
-                                    ui.label(&row.tx);
+                    if self.wg_peer_view.loaded {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.wg_peer_view.search)
+                                    .hint_text("Search interface/key/endpoint"),
+                            );
+                            let status = self.wg_peer_view.status(self.wg_peer_records.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.wg_peer_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let all_peer_rows = model::table_rows(&self.wg_peer_records);
+                        let visible = model::visible_table_rows(
+                            &all_peer_rows,
+                            &self.wg_peer_view,
+                            &["interface", "public-key", "current-endpoint-address"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "wg-peer-rows",
+                            &[
+                                ("interface", "Interface"),
+                                ("public-key", "Public Key"),
+                                ("current-endpoint-address", "Endpoint"),
+                                ("allowed-address", "Allowed Address"),
+                                ("last-handshake", "Last Handshake"),
+                                ("rx", "Rx"),
+                                ("tx", "Tx"),
+                            ],
+                            &visible,
+                            &mut self.wg_peer_view,
+                        );
+                        selected = self.wg_peer_view.selected_id.clone().or(selected);
+                        if let Some(id) = &selected {
+                            if let Some(record) = self
+                                .wg_peer_records
+                                .iter()
+                                .zip(all_peer_rows.iter())
+                                .find(|(_, row)| &row.id == id)
+                                .map(|(record, _)| record.clone())
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "WireGuard Peer", &record);
+                            }
+                        }
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("wireguard-peer-rows")
+                                .striped(true)
+                                .min_col_width(60.0)
+                                .show(ui, |ui| {
+                                    ui.strong("X");
+                                    ui.strong("Interface");
+                                    ui.strong("Public Key");
+                                    ui.strong("Endpoint");
+                                    ui.strong("Allowed Address");
+                                    ui.strong("Last Handshake");
+                                    ui.strong("Rx");
+                                    ui.strong("Tx");
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &rows {
+                                        let flag = if row.disabled { "X" } else { "" };
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            flag,
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(&row.interface);
+                                        ui.label(&row.public_key);
+                                        ui.label(&row.endpoint_address);
+                                        ui.label(&row.allowed_address);
+                                        ui.label(&row.last_handshake);
+                                        ui.label(&row.rx);
+                                        ui.label(&row.tx);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                    }
                     self.selected_wg_peer = selected;
                 } else {
                     let rows = self.wireguard_ifaces.clone();
                     let mut selected = self.selected_wg_iface.clone();
+                    if self.wg_iface_view.loaded {
+                        if let Some(id) = &self.wg_iface_view.selected_id {
+                            selected = Some(id.clone());
+                        }
+                    }
 
                     ui.horizontal(|ui| {
                         if ui.button("Add Interface").clicked() {
@@ -5351,35 +6933,81 @@ impl RustBoxApp {
                     }
 
                     ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("wireguard-interface-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Name");
-                                ui.strong("Public Key");
-                                ui.strong("Listen Port");
-                                ui.strong("MTU");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let flag = if row.disabled { "X" } else { "" };
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        flag,
-                                    );
-                                    if response.clicked() {
-                                        selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.name);
-                                    ui.label(&row.public_key);
-                                    ui.label(&row.listen_port);
-                                    ui.label(&row.mtu);
+                    if self.wg_iface_view.loaded {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.wg_iface_view.search)
+                                    .hint_text("Search name/key"),
+                            );
+                            let status = self.wg_iface_view.status(self.wg_iface_records.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.wg_iface_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let all_iface_rows = model::table_rows(&self.wg_iface_records);
+                        let visible = model::visible_table_rows(
+                            &all_iface_rows,
+                            &self.wg_iface_view,
+                            &["name", "public-key"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "wg-interface-rows",
+                            &[
+                                ("name", "Name"),
+                                ("public-key", "Public Key"),
+                                ("listen-port", "Listen Port"),
+                                ("mtu", "MTU"),
+                                ("disabled", "Disabled"),
+                            ],
+                            &visible,
+                            &mut self.wg_iface_view,
+                        );
+                        selected = self.wg_iface_view.selected_id.clone().or(selected);
+                        if let Some(id) = &selected {
+                            if let Some(record) = self
+                                .wg_iface_records
+                                .iter()
+                                .zip(all_iface_rows.iter())
+                                .find(|(_, row)| &row.id == id)
+                                .map(|(record, _)| record.clone())
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "WireGuard Interface", &record);
+                            }
+                        }
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            egui::Grid::new("wireguard-interface-rows")
+                                .striped(true)
+                                .min_col_width(70.0)
+                                .show(ui, |ui| {
+                                    ui.strong("X");
+                                    ui.strong("Name");
+                                    ui.strong("Public Key");
+                                    ui.strong("Listen Port");
+                                    ui.strong("MTU");
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &rows {
+                                        let flag = if row.disabled { "X" } else { "" };
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            flag,
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(&row.name);
+                                        ui.label(&row.public_key);
+                                        ui.label(&row.listen_port);
+                                        ui.label(&row.mtu);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                    }
                     self.selected_wg_iface = selected;
                 }
             });
@@ -5460,6 +7088,27 @@ impl RustBoxApp {
                     }
                     ui.selectable_value(&mut self.arp_dns_show_dns, false, "ARP");
                     ui.selectable_value(&mut self.arp_dns_show_dns, true, "DNS Static");
+                    if self.arp_dns_show_dns {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.dns_view.search)
+                                .hint_text("Search name/address/comment"),
+                        );
+                        let status = self.dns_view.status(self.dns_rows.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.dns_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    } else {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.arp_view.search)
+                                .hint_text("Search address/MAC/interface"),
+                        );
+                        let status = self.arp_view.status(self.arp_rows.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.arp_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
                 });
                 ui.separator();
 
@@ -5514,35 +7163,78 @@ impl RustBoxApp {
                     }
 
                     ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("dns-static-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Name");
-                                ui.strong("Address");
-                                ui.strong("TTL");
-                                ui.strong("Comment");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let flag = if row.disabled { "X" } else { "" };
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        flag,
-                                    );
-                                    if response.clicked() {
-                                        selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.name);
-                                    ui.label(&row.address);
-                                    ui.label(&row.ttl);
-                                    ui.label(&row.comment);
-                                    ui.end_row();
+                    let table_rows = if self.dns_records.is_empty() {
+                        rows.iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (
+                                        String::from("disabled"),
+                                        if row.disabled {
+                                            String::from("X")
+                                        } else {
+                                            String::new()
+                                        },
+                                    ),
+                                    (String::from("name"), row.name.clone()),
+                                    (String::from("address"), row.address.clone()),
+                                    (String::from("ttl"), row.ttl.clone()),
+                                    (String::from("comment"), row.comment.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.dns_records);
+                        let disabled = self
+                            .dns_records
+                            .iter()
+                            .map(|record| {
+                                if record.bool_value("disabled") == Some(true) {
+                                    "X"
+                                } else {
+                                    ""
                                 }
-                            });
-                    });
+                                .to_string()
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "disabled", disabled);
+                        typed
+                    };
+                    if self.dns_view.selected_id.is_none() {
+                        self.dns_view.selected_id = selected.clone();
+                    }
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.dns_view,
+                        &["name", "address", "comment"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "dns-static-rows",
+                        &[
+                            ("disabled", "X"),
+                            ("name", "Name"),
+                            ("address", "Address"),
+                            ("ttl", "TTL"),
+                            ("comment", "Comment"),
+                        ],
+                        &visible,
+                        &mut self.dns_view,
+                    );
+                    if let Some(id) = self.dns_view.selected_id.clone() {
+                        selected = Some(id);
+                    }
+                    if let Some(sel) = &selected {
+                        if let Some(record) = self
+                            .dns_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "DNS Static", &record);
+                        }
+                    }
                     self.selected_dns = selected;
                 } else {
                     let rows = self.arp_rows.clone();
@@ -5577,34 +7269,69 @@ impl RustBoxApp {
                     });
 
                     ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("arp-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("Flags");
-                                ui.strong("Address");
-                                ui.strong("MAC Address");
-                                ui.strong("Interface");
-                                ui.strong("Comment");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        row.flags(),
-                                    );
-                                    if response.clicked() {
-                                        selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.address);
-                                    ui.label(&row.mac_address);
-                                    ui.label(&row.interface);
-                                    ui.label(&row.comment);
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    let table_rows = if self.arp_records.is_empty() {
+                        rows.iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (String::from("flags"), row.flags()),
+                                    (String::from("address"), row.address.clone()),
+                                    (String::from("mac-address"), row.mac_address.clone()),
+                                    (String::from("interface"), row.interface.clone()),
+                                    (String::from("comment"), row.comment.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.arp_records);
+                        let flags = self
+                            .arp_records
+                            .iter()
+                            .map(|record| {
+                                Self::typed_flags(
+                                    record,
+                                    &[("dynamic", 'D'), ("invalid", 'I'), ("complete", 'C')],
+                                )
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "flags", flags);
+                        typed
+                    };
+                    if self.arp_view.selected_id.is_none() {
+                        self.arp_view.selected_id = selected.clone();
+                    }
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.arp_view,
+                        &["address", "mac-address", "interface", "comment"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "arp-rows",
+                        &[
+                            ("flags", "Flags"),
+                            ("address", "Address"),
+                            ("mac-address", "MAC Address"),
+                            ("interface", "Interface"),
+                            ("comment", "Comment"),
+                        ],
+                        &visible,
+                        &mut self.arp_view,
+                    );
+                    if let Some(id) = self.arp_view.selected_id.clone() {
+                        selected = Some(id);
+                    }
+                    if let Some(sel) = &selected {
+                        if let Some(record) = self
+                            .arp_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "ARP Entry", &record);
+                        }
+                    }
                     self.selected_arp = selected;
                 }
             });
@@ -5659,6 +7386,11 @@ impl RustBoxApp {
             .show(ctx, |ui| {
                 let rows = self.backup_rows.clone();
                 let mut selected = self.selected_backup.clone();
+                if self.backup_view.loaded {
+                    if let Some(id) = &self.backup_view.selected_id {
+                        selected = Some(id.clone());
+                    }
+                }
 
                 ui.horizontal(|ui| {
                     if ui.button("Refresh").clicked() {
@@ -5695,58 +7427,151 @@ impl RustBoxApp {
                     return;
                 }
 
-                ui.label(RichText::new("Backup files").strong());
-                egui::ScrollArea::vertical()
-                    .id_salt("backup-files-scroll")
-                    .max_height(140.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("backup-file-rows")
-                            .striped(true)
-                            .min_col_width(80.0)
-                            .show(ui, |ui| {
-                                ui.strong("Name");
-                                ui.strong("Size");
-                                ui.strong("Creation Time");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        &row.name,
-                                    );
-                                    if response.clicked() {
-                                        selected = Some(row.id.clone());
-                                    }
-                                    ui.label(format_size(&row.size));
-                                    ui.label(&row.creation_time);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Backup files").strong());
+                    if self.backup_view.loaded {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.backup_view.search)
+                                .hint_text("Search name"),
+                        );
+                        let status = self.backup_view.status(self.backup_records.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.backup_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
+                });
+                if self.backup_view.loaded {
+                    let all_backup_rows = model::table_rows(&self.backup_records);
+                    let visible = model::visible_table_rows(
+                        &all_backup_rows,
+                        &self.backup_view,
+                        &["file-name"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "backup-file-rows",
+                        &[
+                            ("file-name", "Name"),
+                            ("size", "Size"),
+                            ("last-modified", "Creation Time"),
+                        ],
+                        &visible,
+                        &mut self.backup_view,
+                    );
+                    selected = self.backup_view.selected_id.clone().or(selected);
+                    if let Some(id) = &selected {
+                        if let Some(record) = self
+                            .backup_records
+                            .iter()
+                            .zip(all_backup_rows.iter())
+                            .find(|(_, row)| &row.id == id)
+                            .map(|(record, _)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Backup File", &record);
+                        }
+                    }
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("backup-files-scroll")
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("backup-file-rows-legacy")
+                                .striped(true)
+                                .min_col_width(80.0)
+                                .show(ui, |ui| {
+                                    ui.strong("Name");
+                                    ui.strong("Size");
+                                    ui.strong("Creation Time");
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &rows {
+                                        let response = ui.selectable_label(
+                                            selected.as_deref() == Some(&row.id),
+                                            &row.name,
+                                        );
+                                        if response.clicked() {
+                                            selected = Some(row.id.clone());
+                                        }
+                                        ui.label(format_size(&row.size));
+                                        ui.label(&row.creation_time);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
 
                 ui.separator();
-                ui.label(RichText::new("Packages").strong());
-                egui::ScrollArea::vertical()
-                    .id_salt("package-scroll")
-                    .max_height(120.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("package-rows")
-                            .striped(true)
-                            .min_col_width(80.0)
-                            .show(ui, |ui| {
-                                ui.strong("Name");
-                                ui.strong("Version");
-                                ui.strong("Build Time");
-                                ui.end_row();
-
-                                for row in &self.packages {
-                                    ui.label(&row.name);
-                                    ui.label(&row.version);
-                                    ui.label(&row.build_time);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Packages").strong());
+                    if self.package_view.loaded {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.package_view.search)
+                                .hint_text("Search name/version"),
+                        );
+                        let status = self.package_view.status(self.package_records.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.package_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
+                });
+                if self.package_view.loaded {
+                    let all_package_rows = model::table_rows(&self.package_records);
+                    let visible = model::visible_table_rows(
+                        &all_package_rows,
+                        &self.package_view,
+                        &["name", "version"],
+                    );
+                    // No `disabled` column: the [24,23] schema has
+                    // no such field; absent must not render as false.
+                    Self::record_table(
+                        ui,
+                        "package-rows",
+                        &[
+                            ("name", "Name"),
+                            ("version", "Version"),
+                            ("build-time", "Build Time"),
+                        ],
+                        &visible,
+                        &mut self.package_view,
+                    );
+                    if let Some(id) = self.package_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .package_records
+                            .iter()
+                            .zip(all_package_rows.iter())
+                            .find(|(_, row)| row.id == id)
+                            .map(|(record, _)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Package", &record);
+                        }
+                    }
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("package-scroll")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("package-rows-legacy")
+                                .striped(true)
+                                .min_col_width(80.0)
+                                .show(ui, |ui| {
+                                    ui.strong("Name");
+                                    ui.strong("Version");
+                                    ui.strong("Build Time");
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &self.packages {
+                                        ui.label(&row.name);
+                                        ui.label(&row.version);
+                                        ui.label(&row.build_time);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
 
                 ui.separator();
                 ui.label(RichText::new("RouterBOARD firmware").strong());
@@ -5839,6 +7664,9 @@ impl RustBoxApp {
                     ui.selectable_value(&mut self.ipv6.tab, 2, "Neighbors");
                 });
                 ui.separator();
+                for diagnostic in &self.ipv6.diagnostics {
+                    ui.label(RichText::new(diagnostic.clone()).small().weak());
+                }
 
                 if self.l2_mode {
                     ui.label("IPv6 needs a Layer 3 RouterOS API session.");
@@ -5882,6 +7710,41 @@ impl RustBoxApp {
                             ));
                         }
                     }
+                    match self.ipv6.tab {
+                        0 => {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.ipv6.address_view.search)
+                                    .hint_text("Search address/interface/comment"),
+                            );
+                            let status = self.ipv6.address_view.status(self.ipv6.addresses.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.ipv6.address_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        }
+                        1 => {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.ipv6.route_view.search)
+                                    .hint_text("Search dst/gateway/distance"),
+                            );
+                            let status = self.ipv6.route_view.status(self.ipv6.routes.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.ipv6.route_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        }
+                        _ => {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.ipv6.neighbor_view.search)
+                                    .hint_text("Search address/MAC/interface/status"),
+                            );
+                            let status = self.ipv6.neighbor_view.status(self.ipv6.neighbors.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.ipv6.neighbor_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        }
+                    }
                 });
 
                 if self.ipv6.form_open && self.ipv6.tab != 2 {
@@ -5905,86 +7768,236 @@ impl RustBoxApp {
                 }
 
                 ui.separator();
-                let selected = self.ipv6.selected.clone();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if self.ipv6.tab == 0 {
-                        egui::Grid::new("ipv6-address-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("X");
-                                ui.strong("Address");
-                                ui.strong("Interface");
-                                ui.strong("Comment");
-                                ui.end_row();
-                                for row in &self.ipv6.addresses {
-                                    let flag = if row.disabled { "X" } else { "" };
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        flag,
-                                    );
-                                    if response.clicked() {
-                                        self.ipv6.selected = Some(row.id.clone());
+                let mut selected = self.ipv6.selected.clone();
+                match self.ipv6.tab {
+                    0 => {
+                        let table_rows = if self.ipv6.address_records.is_empty() {
+                            self.ipv6
+                                .addresses
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (
+                                            String::from("disabled"),
+                                            if row.disabled {
+                                                String::from("X")
+                                            } else {
+                                                String::new()
+                                            },
+                                        ),
+                                        (String::from("address"), row.address.clone()),
+                                        (String::from("interface"), row.interface.clone()),
+                                        (String::from("comment"), row.comment.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            let mut typed = model::table_rows(&self.ipv6.address_records);
+                            let disabled = self
+                                .ipv6
+                                .address_records
+                                .iter()
+                                .map(|record| {
+                                    if record.bool_value("disabled") == Some(true) {
+                                        "X"
+                                    } else {
+                                        ""
                                     }
-                                    ui.label(&row.address);
-                                    ui.label(&row.interface);
-                                    ui.label(&row.comment);
-                                    ui.end_row();
-                                }
-                            });
-                    } else if self.ipv6.tab == 1 {
-                        egui::Grid::new("ipv6-route-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("Flags");
-                                ui.strong("Dst Address");
-                                ui.strong("Gateway");
-                                ui.strong("Distance");
-                                ui.end_row();
-                                for row in &self.ipv6.routes {
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        row.flags(),
-                                    );
-                                    if response.clicked() {
-                                        self.ipv6.selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.dst_address);
-                                    ui.label(&row.gateway);
-                                    ui.label(&row.distance);
-                                    ui.end_row();
-                                }
-                            });
-                    } else {
-                        egui::Grid::new("ipv6-neighbor-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("D");
-                                ui.strong("Address");
-                                ui.strong("MAC");
-                                ui.strong("Interface");
-                                ui.strong("Status");
-                                ui.end_row();
-                                for row in &self.ipv6.neighbors {
-                                    let flag = if row.dynamic { "D" } else { "" };
-                                    let response = ui.selectable_label(
-                                        selected.as_deref() == Some(&row.id),
-                                        flag,
-                                    );
-                                    if response.clicked() {
-                                        self.ipv6.selected = Some(row.id.clone());
-                                    }
-                                    ui.label(&row.address);
-                                    ui.label(&row.mac_address);
-                                    ui.label(&row.interface);
-                                    ui.label(&row.status);
-                                    ui.end_row();
-                                }
-                            });
+                                    .to_string()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "disabled", disabled);
+                            typed
+                        };
+                        if self.ipv6.address_view.selected_id.is_none() {
+                            self.ipv6.address_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.ipv6.address_view,
+                            &["address", "interface", "comment"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ipv6-address-rows",
+                            &[
+                                ("disabled", "X"),
+                                ("address", "Address"),
+                                ("interface", "Interface"),
+                                ("comment", "Comment"),
+                            ],
+                            &visible,
+                            &mut self.ipv6.address_view,
+                        );
+                        if let Some(id) = self.ipv6.address_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = self
+                                .ipv6
+                                .address_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "IPv6 Address", &record);
+                            }
+                        }
                     }
-                });
+                    1 => {
+                        let table_rows = if self.ipv6.route_records.is_empty() {
+                            self.ipv6
+                                .routes
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("flags"), row.flags()),
+                                        (String::from("dst-address"), row.dst_address.clone()),
+                                        (String::from("gateway"), row.gateway.clone()),
+                                        (String::from("distance"), row.distance.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            let mut typed = model::table_rows(&self.ipv6.route_records);
+                            let flags = self
+                                .ipv6
+                                .route_records
+                                .iter()
+                                .map(|record| {
+                                    Self::typed_flags(
+                                        record,
+                                        &[
+                                            ("active", 'A'),
+                                            ("static", 'S'),
+                                            ("dynamic", 'D'),
+                                            ("disabled", 'X'),
+                                        ],
+                                    )
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "flags", flags);
+                            typed
+                        };
+                        if self.ipv6.route_view.selected_id.is_none() {
+                            self.ipv6.route_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.ipv6.route_view,
+                            &["dst-address", "gateway", "distance"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ipv6-route-rows",
+                            &[
+                                ("flags", "Flags"),
+                                ("dst-address", "Dst Address"),
+                                ("gateway", "Gateway"),
+                                ("distance", "Distance"),
+                            ],
+                            &visible,
+                            &mut self.ipv6.route_view,
+                        );
+                        if let Some(id) = self.ipv6.route_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = self
+                                .ipv6
+                                .route_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "IPv6 Route", &record);
+                            }
+                        }
+                    }
+                    _ => {
+                        let table_rows = if self.ipv6.neighbor_records.is_empty() {
+                            self.ipv6
+                                .neighbors
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (
+                                            String::from("dynamic"),
+                                            if row.dynamic {
+                                                String::from("D")
+                                            } else {
+                                                String::new()
+                                            },
+                                        ),
+                                        (String::from("address"), row.address.clone()),
+                                        (String::from("mac-address"), row.mac_address.clone()),
+                                        (String::from("interface"), row.interface.clone()),
+                                        (String::from("status"), row.status.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            let mut typed = model::table_rows(&self.ipv6.neighbor_records);
+                            let dynamic = self
+                                .ipv6
+                                .neighbor_records
+                                .iter()
+                                .map(|record| {
+                                    if record.bool_value("dynamic") == Some(true) {
+                                        "D"
+                                    } else {
+                                        ""
+                                    }
+                                    .to_string()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "dynamic", dynamic);
+                            typed
+                        };
+                        if self.ipv6.neighbor_view.selected_id.is_none() {
+                            self.ipv6.neighbor_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.ipv6.neighbor_view,
+                            &["address", "mac-address", "interface", "status"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ipv6-neighbor-rows",
+                            &[
+                                ("dynamic", "D"),
+                                ("address", "Address"),
+                                ("mac-address", "MAC"),
+                                ("interface", "Interface"),
+                                ("status", "Status"),
+                            ],
+                            &visible,
+                            &mut self.ipv6.neighbor_view,
+                        );
+                        if let Some(id) = self.ipv6.neighbor_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = self
+                                .ipv6
+                                .neighbor_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "IPv6 Neighbor", &record);
+                            }
+                        }
+                    }
+                }
+                self.ipv6.selected = selected;
             });
 
         if let Some(inner) = window_response {
@@ -6075,8 +8088,37 @@ impl RustBoxApp {
                                 .weak(),
                         );
                     }
+                    if !self.wifi.show_clients {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.wifi_view.search)
+                                .hint_text("Search name/SSID/band/channel"),
+                        );
+                        let status = self.wifi_view.status(self.wifi.interfaces.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.wifi_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
+                    if self.wifi.show_clients {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.wifi_registration_view.search)
+                                .hint_text("Search interface/MAC/SSID"),
+                        );
+                        let status = self.wifi_registration_view.status(self.wifi.clients.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.wifi_registration_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
                 });
                 ui.separator();
+                if self.wifi.show_clients && !self.wifi.registration_diagnostic.is_empty() {
+                    ui.label(
+                        RichText::new(self.wifi.registration_diagnostic.clone())
+                            .small()
+                            .weak(),
+                    );
+                }
 
                 if self.l2_mode {
                     ui.label("WiFi needs a Layer 3 RouterOS API session.");
@@ -6084,51 +8126,125 @@ impl RustBoxApp {
                 }
 
                 if self.wifi.show_clients {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("wifi-client-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("Interface");
-                                ui.strong("MAC");
-                                ui.strong("Signal");
-                                ui.strong("Tx Rate");
-                                ui.strong("Rx Rate");
-                                ui.strong("Uptime");
-                                ui.end_row();
-                                for row in &self.wifi.clients {
-                                    ui.label(&row.interface);
-                                    ui.label(&row.mac_address);
-                                    ui.label(&row.signal_strength);
-                                    ui.label(&row.tx_rate);
-                                    ui.label(&row.rx_rate);
-                                    ui.label(&row.uptime);
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    let table_rows = if self.wifi_registration_records.is_empty() {
+                        self.wifi
+                            .clients
+                            .iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (String::from("interface"), row.interface.clone()),
+                                    (String::from("mac-address"), row.mac_address.clone()),
+                                    (String::from("signal"), row.signal_strength.clone()),
+                                    (String::from("tx-rate"), row.tx_rate.clone()),
+                                    (String::from("rx-rate"), row.rx_rate.clone()),
+                                    (String::from("uptime"), row.uptime.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.wifi_registration_records);
+                        let signals = self
+                            .wifi_registration_records
+                            .iter()
+                            .map(|record| {
+                                record
+                                    .value("signal")
+                                    .filter(|value| !value.is_empty())
+                                    .or_else(|| record.value("signal-strength"))
+                                    .unwrap_or_default()
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "signal", signals);
+                        typed
+                    };
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.wifi_registration_view,
+                        &["interface", "mac-address", "ssid"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "wifi-client-rows",
+                        &[
+                            ("interface", "Interface"),
+                            ("mac-address", "MAC"),
+                            ("signal", "Signal"),
+                            ("tx-rate", "Tx Rate"),
+                            ("rx-rate", "Rx Rate"),
+                            ("uptime", "Uptime"),
+                        ],
+                        &visible,
+                        &mut self.wifi_registration_view,
+                    );
+                    if let Some(sel) = self.wifi_registration_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .wifi_registration_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "WiFi Registration", &record);
+                        }
+                    }
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("wifi-interface-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("Flags");
-                                ui.strong("Name");
-                                ui.strong("SSID");
-                                ui.strong("Band");
-                                ui.strong("Channel");
-                                ui.end_row();
-                                for row in &self.wifi.interfaces {
-                                    ui.label(row.flags());
-                                    ui.label(&row.name);
-                                    ui.label(&row.ssid);
-                                    ui.label(&row.band);
-                                    ui.label(&row.channel);
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    let table_rows = if self.wifi_records.is_empty() {
+                        self.wifi
+                            .interfaces
+                            .iter()
+                            .map(|row| model::TableRow {
+                                id: row.id.clone(),
+                                values: vec![
+                                    (String::from("flags"), row.flags()),
+                                    (String::from("name"), row.name.clone()),
+                                    (String::from("ssid"), row.ssid.clone()),
+                                    (String::from("band"), row.band.clone()),
+                                    (String::from("channel"), row.channel.clone()),
+                                ],
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        let mut typed = model::table_rows(&self.wifi_records);
+                        let flags = self
+                            .wifi_records
+                            .iter()
+                            .map(|record| {
+                                Self::typed_flags(record, &[("running", 'R'), ("disabled", 'X')])
+                            })
+                            .collect();
+                        Self::inject_cell(&mut typed, "flags", flags);
+                        typed
+                    };
+                    let visible = model::visible_table_rows(
+                        &table_rows,
+                        &self.wifi_view,
+                        &["name", "ssid", "band", "channel"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "wifi-interface-rows",
+                        &[
+                            ("flags", "Flags"),
+                            ("name", "Name"),
+                            ("ssid", "SSID"),
+                            ("band", "Band"),
+                            ("channel", "Channel"),
+                        ],
+                        &visible,
+                        &mut self.wifi_view,
+                    );
+                    if let Some(sel) = self.wifi_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .wifi_records
+                            .iter()
+                            .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                            .cloned()
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Wireless Interface", &record);
+                        }
+                    }
                 }
             });
         if let Some(inner) = window_response {
@@ -6276,6 +8392,10 @@ impl RustBoxApp {
                 });
                 ui.separator();
 
+                for diagnostic in &self.routing.diagnostics {
+                    ui.label(RichText::new(diagnostic.clone()).small().weak());
+                }
+
                 if self.l2_mode {
                     ui.label("Routing needs a Layer 3 RouterOS session.");
                     return;
@@ -6290,51 +8410,161 @@ impl RustBoxApp {
                             ui.label("Prefix");
                             ui.add(
                                 TextEdit::singleline(&mut self.routing.search)
-                                    .desired_width(160.0)
+                                    .desired_width(140.0)
                                     .hint_text("10.0.0.0/8"),
                             );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.routing.route_view.search)
+                                    .desired_width(140.0)
+                                    .hint_text("Search RIB"),
+                            );
+                            let status = self.routing.route_view.status(self.routing.routes.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.routing.route_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
                         });
                         ui.separator();
                         let any_filter = self.routing.filter_bgp
                             || self.routing.filter_ospf
                             || self.routing.filter_static;
-                        let rows: Vec<UnifiedRoute> = self
+                        let rib_search = self.routing.route_view.search.trim().to_ascii_lowercase();
+                        let typed_records = self
                             .routing
-                            .routes
-                            .iter()
-                            .filter(|row| {
-                                !any_filter
-                                    || (self.routing.filter_bgp && row.flags.bgp)
-                                    || (self.routing.filter_ospf && row.flags.ospf)
-                                    || (self.routing.filter_static && row.flags.is_static)
-                            })
-                            .filter(|row| row.matches_prefix(self.routing.search.trim()))
+                            .typed
+                            .get("routes")
                             .cloned()
-                            .collect();
+                            .unwrap_or_default();
+                        if typed_records.is_empty() {
+                            let rows: Vec<UnifiedRoute> = self
+                                .routing
+                                .routes
+                                .iter()
+                                .filter(|row| {
+                                    !any_filter
+                                        || (self.routing.filter_bgp && row.flags.bgp)
+                                        || (self.routing.filter_ospf && row.flags.ospf)
+                                        || (self.routing.filter_static && row.flags.is_static)
+                                })
+                                .filter(|row| row.matches_prefix(self.routing.search.trim()))
+                                .filter(|row| {
+                                    rib_search.is_empty()
+                                        || row
+                                            .dst_address
+                                            .to_ascii_lowercase()
+                                            .contains(&rib_search)
+                                        || row.gateway.to_ascii_lowercase().contains(&rib_search)
+                                        || row
+                                            .routing_table
+                                            .to_ascii_lowercase()
+                                            .contains(&rib_search)
+                                        || row
+                                            .bgp_as_path
+                                            .to_ascii_lowercase()
+                                            .contains(&rib_search)
+                                })
+                                .cloned()
+                                .collect();
 
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            egui::Grid::new("routing-rib-rows")
-                                .striped(true)
-                                .min_col_width(70.0)
-                                .show(ui, |ui| {
-                                    ui.strong("Flags");
-                                    ui.strong("Dst Address");
-                                    ui.strong("Gateway");
-                                    ui.strong("Distance");
-                                    ui.strong("Table");
-                                    ui.strong("BGP AS Path");
-                                    ui.end_row();
-                                    for row in &rows {
-                                        ui.label(row.flags.label());
-                                        ui.label(&row.dst_address);
-                                        ui.label(&row.gateway);
-                                        ui.label(&row.distance);
-                                        ui.label(&row.routing_table);
-                                        ui.label(&row.bgp_as_path);
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                egui::Grid::new("routing-rib-rows")
+                                    .striped(true)
+                                    .min_col_width(70.0)
+                                    .show(ui, |ui| {
+                                        ui.strong("Flags");
+                                        ui.strong("Dst Address");
+                                        ui.strong("Gateway");
+                                        ui.strong("Distance");
+                                        ui.strong("Table");
+                                        ui.strong("BGP AS Path");
                                         ui.end_row();
-                                    }
-                                });
-                        });
+                                        for row in &rows {
+                                            ui.label(row.flags.label());
+                                            ui.label(&row.dst_address);
+                                            ui.label(&row.gateway);
+                                            ui.label(&row.distance);
+                                            ui.label(&row.routing_table);
+                                            ui.label(&row.bgp_as_path);
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        } else {
+                            let prefix = self.routing.search.trim().to_ascii_lowercase();
+                            let filtered: Vec<rustbox_protocol::domain::DomainRecord> =
+                                typed_records
+                                    .iter()
+                                    .filter(|record| {
+                                        !any_filter
+                                            || (self.routing.filter_bgp
+                                                && record.bool_value("bgp") == Some(true))
+                                            || (self.routing.filter_ospf
+                                                && record.bool_value("ospf") == Some(true))
+                                            || (self.routing.filter_static
+                                                && record.bool_value("static") == Some(true))
+                                    })
+                                    .filter(|record| {
+                                        prefix.is_empty()
+                                            || record
+                                                .value("dst-address")
+                                                .unwrap_or_default()
+                                                .to_ascii_lowercase()
+                                                .contains(&prefix)
+                                    })
+                                    .cloned()
+                                    .collect();
+                            let mut table_rows = model::table_rows(&filtered);
+                            let flags = filtered
+                                .iter()
+                                .map(|record| {
+                                    Self::typed_flags(
+                                        record,
+                                        &[
+                                            ("active", 'A'),
+                                            ("static", 'S'),
+                                            ("dynamic", 'D'),
+                                            ("disabled", 'X'),
+                                        ],
+                                    )
+                                })
+                                .collect();
+                            Self::inject_cell(&mut table_rows, "flags", flags);
+                            if self.routing.route_view.selected_id.is_none() {
+                                self.routing.route_view.selected_id =
+                                    self.routing.selected_route.clone();
+                            }
+                            let visible = model::visible_table_rows(
+                                &table_rows,
+                                &self.routing.route_view,
+                                &["dst-address", "gateway", "routing-table", "bgp-as-path"],
+                            );
+                            Self::record_table(
+                                ui,
+                                "routing-rib-rows",
+                                &[
+                                    ("flags", "Flags"),
+                                    ("dst-address", "Dst Address"),
+                                    ("gateway", "Gateway"),
+                                    ("distance", "Distance"),
+                                    ("routing-table", "Table"),
+                                    ("bgp-as-path", "BGP AS Path"),
+                                ],
+                                &visible,
+                                &mut self.routing.route_view,
+                            );
+                            self.routing.selected_route =
+                                self.routing.route_view.selected_id.clone();
+                            if let Some(sel) = self.routing.route_view.selected_id.clone() {
+                                if let Some(record) = filtered
+                                    .iter()
+                                    .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                    .cloned()
+                                {
+                                    ui.separator();
+                                    self.record_inspector_typed(ui, "RIB Route", &record);
+                                }
+                            }
+                        }
                     }
                     1 => {
                         let rows = self.routing.bgp.clone();
@@ -6346,108 +8576,344 @@ impl RustBoxApp {
                             {
                                 reset_bgp = selected.clone();
                             }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.routing.bgp_view.search)
+                                    .hint_text("Search state/name/remote/AS"),
+                            );
+                            let status = self.routing.bgp_view.status(rows.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.routing.bgp_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
                         });
                         ui.separator();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            egui::Grid::new("routing-bgp-rows")
-                                .striped(true)
-                                .min_col_width(70.0)
-                                .show(ui, |ui| {
-                                    ui.strong("State");
-                                    ui.strong("Name");
-                                    ui.strong("Remote Address");
-                                    ui.strong("Remote AS");
-                                    ui.strong("Uptime");
-                                    ui.strong("Prefixes");
-                                    ui.end_row();
-                                    for row in &rows {
-                                        let color = match row.severity() {
-                                            "green" => egui::Color32::from_rgb(80, 200, 120),
-                                            "amber" => egui::Color32::from_rgb(255, 180, 0),
-                                            _ => egui::Color32::from_rgb(230, 80, 80),
-                                        };
-                                        let response = ui.selectable_label(
-                                            selected.as_deref() == Some(&row.id),
-                                            RichText::new(if row.state.is_empty() {
-                                                "unknown"
+                        let typed_records =
+                            self.routing.typed.get("bgp").cloned().unwrap_or_default();
+                        let table_rows = if typed_records.is_empty() {
+                            rows.iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (
+                                            String::from("state"),
+                                            if row.state.is_empty() {
+                                                String::from("unknown")
                                             } else {
-                                                row.state.as_str()
-                                            })
-                                            .color(color),
-                                        );
-                                        if response.clicked() {
-                                            selected = Some(row.id.clone());
-                                        }
-                                        ui.label(&row.name);
-                                        ui.label(&row.remote_address);
-                                        ui.label(&row.remote_as);
-                                        ui.label(&row.uptime);
-                                        ui.label(&row.prefix_count);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                                                row.state.clone()
+                                            },
+                                        ),
+                                        (String::from("name"), row.name.clone()),
+                                        (
+                                            String::from("remote-address"),
+                                            row.remote_address.clone(),
+                                        ),
+                                        (String::from("remote-as"), row.remote_as.clone()),
+                                        (String::from("uptime"), row.uptime.clone()),
+                                        (String::from("prefix-count"), row.prefix_count.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            let mut typed = model::table_rows(&typed_records);
+                            let states = typed_records
+                                .iter()
+                                .map(|record| {
+                                    record
+                                        .value("state")
+                                        .filter(|value| !value.is_empty())
+                                        .unwrap_or_else(|| String::from("unknown"))
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "state", states);
+                            let names = typed_records
+                                .iter()
+                                .map(|record| {
+                                    record
+                                        .value("name")
+                                        .filter(|value| !value.is_empty())
+                                        .or_else(|| record.value("remote-address"))
+                                        .or_else(|| record.value("address"))
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "name", names);
+                            let remotes = typed_records
+                                .iter()
+                                .map(|record| {
+                                    record
+                                        .value("remote-address")
+                                        .filter(|value| !value.is_empty())
+                                        .or_else(|| record.value("address"))
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "remote-address", remotes);
+                            let ases = typed_records
+                                .iter()
+                                .map(|record| {
+                                    record
+                                        .value("remote-as")
+                                        .filter(|value| !value.is_empty())
+                                        .or_else(|| record.value("as"))
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "remote-as", ases);
+                            let prefixes = typed_records
+                                .iter()
+                                .map(|record| {
+                                    record
+                                        .value("prefix-count")
+                                        .filter(|value| !value.is_empty())
+                                        .or_else(|| record.value("received-prefix-count"))
+                                        .unwrap_or_default()
+                                })
+                                .collect();
+                            Self::inject_cell(&mut typed, "prefix-count", prefixes);
+                            typed
+                        };
+                        if self.routing.bgp_view.selected_id.is_none() {
+                            self.routing.bgp_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.routing.bgp_view,
+                            &["state", "name", "remote-address", "remote-as"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "routing-bgp-rows",
+                            &[
+                                ("state", "State"),
+                                ("name", "Name"),
+                                ("remote-address", "Remote Address"),
+                                ("remote-as", "Remote AS"),
+                                ("uptime", "Uptime"),
+                                ("prefix-count", "Prefixes"),
+                            ],
+                            &visible,
+                            &mut self.routing.bgp_view,
+                        );
+                        if let Some(id) = self.routing.bgp_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = typed_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "BGP Session", &record);
+                            }
+                        }
                         self.routing.selected_bgp = selected;
                     }
                     _ => {
-                        ui.label(RichText::new("Instances").strong());
-                        egui::Grid::new("ospf-instance-rows")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong("Name");
-                                ui.strong("Router ID");
-                                ui.strong("Version");
-                                ui.end_row();
-                                for row in &self.routing.ospf_instances {
-                                    ui.label(&row.name);
-                                    ui.label(&row.router_id);
-                                    ui.label(&row.version);
-                                    ui.end_row();
-                                }
-                            });
+                        // Instances (typed when present, legacy rows on API).
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Instances").strong());
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.routing.ospf_instance_view.search,
+                                )
+                                .hint_text("Search instance/router-id"),
+                            );
+                            let status = self
+                                .routing
+                                .ospf_instance_view
+                                .status(self.routing.ospf_instances.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.routing.ospf_instance_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let inst_typed = self
+                            .routing
+                            .typed
+                            .get("ospf-instance")
+                            .cloned()
+                            .unwrap_or_default();
+                        let inst_rows = if inst_typed.is_empty() {
+                            self.routing
+                                .ospf_instances
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("name"), row.name.clone()),
+                                        (String::from("router-id"), row.router_id.clone()),
+                                        (String::from("version"), row.version.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&inst_typed)
+                        };
+                        let inst_visible = model::visible_table_rows(
+                            &inst_rows,
+                            &self.routing.ospf_instance_view,
+                            &["name", "router-id", "version"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ospf-instance-rows",
+                            &[
+                                ("name", "Name"),
+                                ("router-id", "Router ID"),
+                                ("version", "Version"),
+                            ],
+                            &inst_visible,
+                            &mut self.routing.ospf_instance_view,
+                        );
+                        if let Some(sel) = self.routing.ospf_instance_view.selected_id.clone() {
+                            if let Some(record) = inst_typed
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "OSPF Instance", &record);
+                            }
+                        }
                         ui.separator();
-                        ui.label(RichText::new("Areas").strong());
-                        egui::Grid::new("ospf-area-rows")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong("Name");
-                                ui.strong("Area ID");
-                                ui.strong("Instance");
-                                ui.end_row();
-                                for row in &self.routing.ospf_areas {
-                                    ui.label(&row.name);
-                                    ui.label(&row.area_id);
-                                    ui.label(&row.instance);
-                                    ui.end_row();
-                                }
-                            });
+                        // Areas.
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Areas").strong());
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.routing.ospf_area_view.search)
+                                    .hint_text("Search area/instance"),
+                            );
+                            let status = self
+                                .routing
+                                .ospf_area_view
+                                .status(self.routing.ospf_areas.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.routing.ospf_area_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let area_typed = self
+                            .routing
+                            .typed
+                            .get("ospf-area")
+                            .cloned()
+                            .unwrap_or_default();
+                        let area_rows = if area_typed.is_empty() {
+                            self.routing
+                                .ospf_areas
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("name"), row.name.clone()),
+                                        (String::from("area-id"), row.area_id.clone()),
+                                        (String::from("instance"), row.instance.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&area_typed)
+                        };
+                        let area_visible = model::visible_table_rows(
+                            &area_rows,
+                            &self.routing.ospf_area_view,
+                            &["name", "area-id", "instance"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ospf-area-rows",
+                            &[
+                                ("name", "Name"),
+                                ("area-id", "Area ID"),
+                                ("instance", "Instance"),
+                            ],
+                            &area_visible,
+                            &mut self.routing.ospf_area_view,
+                        );
+                        if let Some(sel) = self.routing.ospf_area_view.selected_id.clone() {
+                            if let Some(record) = area_typed
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "OSPF Area", &record);
+                            }
+                        }
                         ui.separator();
-                        ui.label(RichText::new("Neighbors").strong());
-                        egui::Grid::new("ospf-neighbor-rows")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong("State");
-                                ui.strong("Address");
-                                ui.strong("Router ID");
-                                ui.strong("Priority");
-                                ui.strong("Dead Time");
-                                ui.strong("Interface");
-                                ui.end_row();
-                                for row in &self.routing.ospf_neighbors {
-                                    let color = if row.is_full() {
-                                        egui::Color32::from_rgb(80, 200, 120)
-                                    } else {
-                                        egui::Color32::from_rgb(255, 180, 0)
-                                    };
-                                    ui.label(RichText::new(row.state.as_str()).color(color));
-                                    ui.label(&row.address);
-                                    ui.label(&row.router_id);
-                                    ui.label(&row.priority);
-                                    ui.label(&row.dead_time);
-                                    ui.label(&row.interface);
-                                    ui.end_row();
-                                }
-                            });
+                        // Neighbors.
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Neighbors").strong());
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.routing.ospf_neighbor_view.search,
+                                )
+                                .hint_text("Search neighbor/interface"),
+                            );
+                            let status = self
+                                .routing
+                                .ospf_neighbor_view
+                                .status(self.routing.ospf_neighbors.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.routing.ospf_neighbor_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let neighbor_typed = self
+                            .routing
+                            .typed
+                            .get("ospf-neighbor")
+                            .cloned()
+                            .unwrap_or_default();
+                        let neighbor_rows = if neighbor_typed.is_empty() {
+                            self.routing
+                                .ospf_neighbors
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("state"), row.state.clone()),
+                                        (String::from("address"), row.address.clone()),
+                                        (String::from("router-id"), row.router_id.clone()),
+                                        (String::from("priority"), row.priority.clone()),
+                                        (String::from("dead-time"), row.dead_time.clone()),
+                                        (String::from("interface"), row.interface.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&neighbor_typed)
+                        };
+                        let neighbor_visible = model::visible_table_rows(
+                            &neighbor_rows,
+                            &self.routing.ospf_neighbor_view,
+                            &["state", "address", "router-id", "interface"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "ospf-neighbor-rows",
+                            &[
+                                ("state", "State"),
+                                ("address", "Address"),
+                                ("router-id", "Router ID"),
+                                ("priority", "Priority"),
+                                ("dead-time", "Dead Time"),
+                                ("interface", "Interface"),
+                            ],
+                            &neighbor_visible,
+                            &mut self.routing.ospf_neighbor_view,
+                        );
+                        if let Some(sel) = self.routing.ospf_neighbor_view.selected_id.clone() {
+                            if let Some(record) = neighbor_typed
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "OSPF Neighbor", &record);
+                            }
+                        }
                     }
                 }
             });
@@ -6508,8 +8974,12 @@ impl RustBoxApp {
                     ui.selectable_value(&mut self.capsman.tab, 0, "Radios");
                     ui.selectable_value(&mut self.capsman.tab, 1, "Registrations");
                     ui.selectable_value(&mut self.capsman.tab, 2, "Provisioning");
+                    ui.selectable_value(&mut self.capsman.tab, 3, "Remote CAPs");
                 });
                 ui.separator();
+                for diagnostic in &self.capsman.diagnostics {
+                    ui.label(RichText::new(diagnostic.clone()).small().weak());
+                }
 
                 match self.capsman.tab {
                     0 => {
@@ -6522,33 +8992,66 @@ impl RustBoxApp {
                             {
                                 provision = selected.clone();
                             }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.capsman.radio_view.search)
+                                    .hint_text("Search interface/MAC/band"),
+                            );
+                            let status = self.capsman.radio_view.status(rows.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.capsman.radio_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
                         });
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            egui::Grid::new("capsman-radio-rows")
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    ui.strong("Name");
-                                    ui.strong("Address");
-                                    ui.strong("Band");
-                                    ui.strong("Channel");
-                                    ui.strong("Identity");
-                                    ui.end_row();
-                                    for row in &rows {
-                                        let response = ui.selectable_label(
-                                            selected.as_deref() == Some(&row.id),
-                                            &row.name,
-                                        );
-                                        if response.clicked() {
-                                            selected = Some(row.id.clone());
-                                        }
-                                        ui.label(&row.address);
-                                        ui.label(&row.band);
-                                        ui.label(&row.channel);
-                                        ui.label(&row.identity);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                        let table_rows = if self.capsman.radio_records.is_empty() {
+                            rows.iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("interface"), row.name.clone()),
+                                        (String::from("radio-mac"), row.address.clone()),
+                                        (String::from("bands"), row.band.clone()),
+                                        (String::from("current-channels"), row.channel.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&self.capsman.radio_records)
+                        };
+                        if self.capsman.radio_view.selected_id.is_none() {
+                            self.capsman.radio_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.capsman.radio_view,
+                            &["interface", "radio-mac", "bands"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "capsman-radio-rows",
+                            &[
+                                ("interface", "Interface"),
+                                ("radio-mac", "MAC"),
+                                ("bands", "Bands"),
+                                ("current-channels", "Channels"),
+                            ],
+                            &visible,
+                            &mut self.capsman.radio_view,
+                        );
+                        if let Some(id) = self.capsman.radio_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = self
+                                .capsman
+                                .radio_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "CAPsMAN Radio", &record);
+                            }
+                        }
                         self.capsman.selected_radio = selected;
                     }
                     1 => {
@@ -6561,65 +9064,185 @@ impl RustBoxApp {
                             {
                                 kick = selected.clone();
                             }
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.capsman.registration_view.search,
+                                )
+                                .hint_text("Search client/MAC/interface"),
+                            );
+                            let status = self.capsman.registration_view.status(rows.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.capsman.registration_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
                         });
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            egui::Grid::new("capsman-client-rows")
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    ui.strong("Signal");
-                                    ui.strong("SSID");
-                                    ui.strong("MAC");
-                                    ui.strong("Interface");
-                                    ui.strong("Tx Rate");
-                                    ui.strong("Rx Rate");
-                                    ui.strong("Uptime");
-                                    ui.end_row();
-                                    for row in &rows {
-                                        let color = match row.quality() {
-                                            "green" => egui::Color32::from_rgb(80, 200, 120),
-                                            "amber" => egui::Color32::from_rgb(255, 180, 0),
-                                            "red" => egui::Color32::from_rgb(230, 80, 80),
-                                            _ => egui::Color32::GRAY,
-                                        };
-                                        let response = ui.selectable_label(
-                                            selected.as_deref() == Some(&row.id),
-                                            RichText::new(if row.signal.is_empty() {
-                                                "-"
-                                            } else {
-                                                row.signal.as_str()
-                                            })
-                                            .color(color),
-                                        );
-                                        if response.clicked() {
-                                            selected = Some(row.id.clone());
-                                        }
-                                        ui.label(&row.ssid);
-                                        ui.label(&row.mac_address);
-                                        ui.label(&row.interface);
-                                        ui.label(&row.tx_rate);
-                                        ui.label(&row.rx_rate);
-                                        ui.label(&row.uptime);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                        let table_rows = if self.capsman.registration_records.is_empty() {
+                            rows.iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("signal"), row.signal.clone()),
+                                        (String::from("ssid"), row.ssid.clone()),
+                                        (String::from("mac-address"), row.mac_address.clone()),
+                                        (String::from("interface"), row.interface.clone()),
+                                        (String::from("tx-rate"), row.tx_rate.clone()),
+                                        (String::from("rx-rate"), row.rx_rate.clone()),
+                                        (String::from("uptime"), row.uptime.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&self.capsman.registration_records)
+                        };
+                        if self.capsman.registration_view.selected_id.is_none() {
+                            self.capsman.registration_view.selected_id = selected.clone();
+                        }
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.capsman.registration_view,
+                            &["ssid", "mac-address", "interface"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "capsman-client-rows",
+                            &[
+                                ("signal", "Signal"),
+                                ("ssid", "SSID"),
+                                ("mac-address", "MAC"),
+                                ("interface", "Interface"),
+                                ("tx-rate", "Tx Rate"),
+                                ("rx-rate", "Rx Rate"),
+                                ("uptime", "Uptime"),
+                            ],
+                            &visible,
+                            &mut self.capsman.registration_view,
+                        );
+                        if let Some(id) = self.capsman.registration_view.selected_id.clone() {
+                            selected = Some(id);
+                        }
+                        if let Some(sel) = &selected {
+                            if let Some(record) = self
+                                .capsman
+                                .registration_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "CAPsMAN Registration", &record);
+                            }
+                        }
                         self.capsman.selected_client = selected;
                     }
+                    3 => {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.capsman.remote_view.search)
+                                    .hint_text("Search address/identity/serial"),
+                            );
+                            let status = self
+                                .capsman
+                                .remote_view
+                                .status(self.capsman.remote_records.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.capsman.remote_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let table_rows = model::table_rows(&self.capsman.remote_records);
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.capsman.remote_view,
+                            &["address", "identity", "serial", "state"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "capsman-remote-rows",
+                            &[
+                                ("address", "Address"),
+                                ("identity", "Identity"),
+                                ("board", "Board"),
+                                ("serial", "Serial"),
+                                ("version", "Version"),
+                                ("state", "State"),
+                            ],
+                            &visible,
+                            &mut self.capsman.remote_view,
+                        );
+                        if let Some(sel) = self.capsman.remote_view.selected_id.clone() {
+                            if let Some(record) = self
+                                .capsman
+                                .remote_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "Remote CAP", &record);
+                            }
+                        }
+                    }
                     _ => {
-                        egui::Grid::new("capsman-provisioning-rows")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong("Action");
-                                ui.strong("Comment");
-                                ui.strong("Hardware");
-                                ui.end_row();
-                                for row in &self.capsman.provisioning {
-                                    ui.label(&row.action);
-                                    ui.label(&row.comment);
-                                    ui.label(&row.hw_supported);
-                                    ui.end_row();
-                                }
-                            });
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.capsman.provisioning_view.search,
+                                )
+                                .hint_text("Search action/bands/comment"),
+                            );
+                            let status = self
+                                .capsman
+                                .provisioning_view
+                                .status(self.capsman.provisioning.len());
+                            ui.label(RichText::new(status.label()).small().weak());
+                            if let Some(fresh) = self.capsman.provisioning_view.freshness() {
+                                ui.label(RichText::new(fresh).small().weak());
+                            }
+                        });
+                        let table_rows = if self.capsman.provisioning_records.is_empty() {
+                            self.capsman
+                                .provisioning
+                                .iter()
+                                .map(|row| model::TableRow {
+                                    id: row.id.clone(),
+                                    values: vec![
+                                        (String::from("action"), row.action.clone()),
+                                        (String::from("supported-bands"), row.hw_supported.clone()),
+                                        (String::from("comment"), row.comment.clone()),
+                                    ],
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            model::table_rows(&self.capsman.provisioning_records)
+                        };
+                        let visible = model::visible_table_rows(
+                            &table_rows,
+                            &self.capsman.provisioning_view,
+                            &["action", "supported-bands", "comment"],
+                        );
+                        Self::record_table(
+                            ui,
+                            "capsman-provisioning-rows",
+                            &[
+                                ("action", "Action"),
+                                ("supported-bands", "Supported Bands"),
+                                ("comment", "Comment"),
+                            ],
+                            &visible,
+                            &mut self.capsman.provisioning_view,
+                        );
+                        if let Some(sel) = self.capsman.provisioning_view.selected_id.clone() {
+                            if let Some(record) = self
+                                .capsman
+                                .provisioning_records
+                                .iter()
+                                .find(|record| record.id().as_deref() == Some(sel.as_str()))
+                                .cloned()
+                            {
+                                ui.separator();
+                                self.record_inspector_typed(ui, "Provisioning Rule", &record);
+                            }
+                        }
                     }
                 }
             });
@@ -6969,6 +9592,13 @@ impl RustBoxApp {
                         handle.set_enabled(self.m2_wire_trace);
                     }
                     ui.label(RichText::new("1s polling").small().weak());
+                    if self.log_typed {
+                        let status = self.log_view.status(self.log_records.len());
+                        ui.label(RichText::new(status.label()).small().weak());
+                        if let Some(fresh) = self.log_view.freshness() {
+                            ui.label(RichText::new(fresh).small().weak());
+                        }
+                    }
                 });
                 ui.separator();
 
@@ -6977,33 +9607,71 @@ impl RustBoxApp {
                     return;
                 }
 
-                let rows: Vec<LogRow> = self
-                    .logs
-                    .iter()
-                    .filter(|row| row.matches(&self.log_filter))
-                    .cloned()
-                    .collect();
+                if self.log_typed {
+                    // Typed path: shared table over paginated
+                    // domain records; filter box drives view search.
+                    // (Auto-scroll stick-to-bottom applies to the
+                    // legacy/API grid below; typed records sort via
+                    // the shared header controls.)
+                    self.log_view.search = self.log_filter.clone();
+                    let all_rows = model::table_rows(&self.log_records);
+                    let visible = model::visible_table_rows(
+                        &all_rows,
+                        &self.log_view,
+                        &["time", "topics", "message"],
+                    );
+                    Self::record_table(
+                        ui,
+                        "log-rows",
+                        &[
+                            ("time", "Time"),
+                            ("topics", "Topics"),
+                            ("message", "Message"),
+                        ],
+                        &visible,
+                        &mut self.log_view,
+                    );
+                    if let Some(id) = self.log_view.selected_id.clone() {
+                        if let Some(record) = self
+                            .log_records
+                            .iter()
+                            .zip(all_rows.iter())
+                            .find(|(_, row)| row.id == id)
+                            .map(|(record, _)| record.clone())
+                        {
+                            ui.separator();
+                            self.record_inspector_typed(ui, "Log Entry", &record);
+                        }
+                    }
+                } else {
+                    let rows: Vec<LogRow> = self
+                        .logs
+                        .iter()
+                        .filter(|row| row.matches(&self.log_filter))
+                        .cloned()
+                        .collect();
 
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(self.log_auto_scroll)
-                    .show(ui, |ui| {
-                        egui::Grid::new("log-rows")
-                            .striped(true)
-                            .min_col_width(70.0)
-                            .show(ui, |ui| {
-                                ui.strong("Time");
-                                ui.strong("Topics");
-                                ui.strong("Message");
-                                ui.end_row();
-
-                                for row in &rows {
-                                    ui.label(&row.time);
-                                    ui.label(&row.topics);
-                                    ui.label(&row.message);
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(self.log_auto_scroll)
+                        .show(ui, |ui| {
+                            egui::Grid::new("log-rows-legacy")
+                                .striped(true)
+                                .min_col_width(70.0)
+                                .show(ui, |ui| {
+                                    ui.strong("Time");
+                                    ui.strong("Topics");
+                                    ui.strong("Message");
                                     ui.end_row();
-                                }
-                            });
-                    });
+
+                                    for row in &rows {
+                                        ui.label(&row.time);
+                                        ui.label(&row.topics);
+                                        ui.label(&row.message);
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
 
                 if self.m2_wire_trace {
                     if let Some(handle) = &self.m2_trace_handle {

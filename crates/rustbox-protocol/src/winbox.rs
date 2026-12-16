@@ -479,12 +479,19 @@ impl EcSrp5 {
         Ok(client_confirmation)
     }
 
-    /// Verify the server's 32-byte confirmation proof.
+    /// Verify the server's 32-byte confirmation proof (constant-time).
     pub fn verify_server(&self, confirmation: &[u8]) -> Result<(), WinboxError> {
         let expected = self
             .expected_server_confirmation
             .ok_or(WinboxError::Incomplete)?;
-        if confirmation == expected {
+        // Constant-time comparison: fold length and every byte into one
+        // accumulator and branch once.
+        let mut diff: u32 = (confirmation.len() ^ expected.len()) as u32;
+        for (index, expected_byte) in expected.iter().enumerate() {
+            let actual = confirmation.get(index).copied().unwrap_or(0);
+            diff |= (actual ^ expected_byte) as u32;
+        }
+        if diff == 0 {
             Ok(())
         } else {
             Err(WinboxError::BadServerConfirmation)
@@ -883,6 +890,51 @@ mod tests {
         assert_eq!(
             hex(&frame),
             "0020000102030405060708090a0b0c0d0e0fe67475d6f9ac011a5fef8c440cfa0dd43f430c9021d4aee0d5d78b5885acd89b"
+        );
+    }
+
+    #[test]
+    fn ec_srp5_matches_python_reference_vector() {
+        // Generated with subixonfire/winbox-terminal-protocol (master):
+        // ephemeral=0707.., server ephemeral=0909.., salt=00..0f,
+        // user "admin", password "correct horse battery".
+        fn unhex(s: &str) -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+
+        let challenge =
+            unhex("24cf9aa26013596453b09d0fd9b45a4b2a892caecacb632ebd43acb6b8e28b9500000102030405060708090a0b0c0d0e0f");
+        assert_eq!(challenge.len(), 49);
+        let server_cc = unhex("65cfcd330dbd653261821a32a13dc5d2f176cee43342d4b35c42f17213bbc797");
+
+        let mut client = EcSrp5::with_ephemeral("admin", "correct horse battery", [7u8; 32]);
+        let payload = client.initial_payload();
+        assert!(payload.windows(32).any(|window| window
+            == unhex("18debf3ca6714c72423cfdfceee2ee3293c083ccbb8ae7c80424b9a2102f333a")));
+
+        let client_cc = client.process_challenge(&challenge).unwrap();
+        assert_eq!(
+            hex(&client_cc),
+            "ef63b99478e5e1c1d199aa9f4d723a3caa1693f3dd331cde15db3fa5f8b6cf12"
+        );
+        client.verify_server(&server_cc).unwrap();
+
+        let keys = client.stream_keys().unwrap();
+        assert_eq!(hex(&keys.send_aes), "7e8aa33e9edee81899fe7f36f646c207");
+        assert_eq!(hex(&keys.receive_aes), "e4f1d08bf204b21e780bae8feb91b1f9");
+        assert_eq!(
+            hex(&keys.send_hmac),
+            "a85eb6f29502205fcf00e2a7af894d2a0e588c09"
+        );
+        assert_eq!(
+            hex(&keys.receive_hmac),
+            "7642fab47e0753db1de4cab93c3cf0e22fdf670c"
         );
     }
 

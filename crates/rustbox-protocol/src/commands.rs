@@ -238,7 +238,16 @@ impl WireGuardPeer {
             id: get_str(attributes, ".id"),
             interface: get_str(attributes, "interface"),
             public_key: get_str(attributes, "public-key"),
-            endpoint_address: get_str(attributes, "endpoint-address"),
+            endpoint_address: {
+                let value = get_str(attributes, "endpoint-address");
+                if value.is_empty() {
+                    // Typed JG records name the live endpoint
+                    // `current-endpoint-address`.
+                    get_str(attributes, "current-endpoint-address")
+                } else {
+                    value
+                }
+            },
             allowed_address: get_str(attributes, "allowed-address"),
             last_handshake: get_str(attributes, "last-handshake"),
             rx: get_str(attributes, "rx"),
