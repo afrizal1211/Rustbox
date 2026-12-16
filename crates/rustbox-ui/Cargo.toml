@@ -11,7 +11,10 @@ name = "rustbox"
 path = "src/main.rs"
 
 [dependencies]
-rustbox-discovery = { path = "../rustbox-discovery" }
+# Packet capture (Npcap/Packet.dll on Windows) is optional: the
+# Windows standalone build excludes pnet_datalink entirely so the
+# executable starts without Npcap; L2 discovery reports unavailable.
+rustbox-discovery = { path = "../rustbox-discovery", default-features = false }
 rustbox-protocol = { path = "../rustbox-protocol" }
 rustbox-storage = { path = "../rustbox-storage" }
 tokio.workspace = true
@@ -46,3 +49,8 @@ eframe = { version = "0.38", default-features = false, features = [
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# Packet capture stays enabled on non-Windows targets (Linux/macOS
+# builds keep full L2 discovery); Windows builds omit it (see above).
+[target.'cfg(not(windows))'.dependencies]
+rustbox-discovery = { path = "../rustbox-discovery", features = ["packet"] }

@@ -7,13 +7,12 @@
 
 use std::net::Ipv4Addr;
 
-use pnet_datalink::MacAddr;
+use crate::MacAddr;
 use pnet_packet::{
-    ethernet::{EtherType, EthernetPacket, MutableEthernetPacket},
     ip::IpNextHeaderProtocols,
     ipv4::{Ipv4Packet, MutableIpv4Packet},
     udp::{MutableUdpPacket, UdpPacket},
-    MutablePacket, Packet,
+    Packet,
 };
 
 /// IPv4 EtherType.
@@ -130,14 +129,10 @@ pub fn build_raw_udp_frame(
         payload,
     );
     let mut frame = vec![0u8; 14 + ip_packet.len()];
-    {
-        let mut ethernet =
-            MutableEthernetPacket::new(&mut frame).expect("frame has an Ethernet header");
-        ethernet.set_destination(destination_mac);
-        ethernet.set_source(source_mac);
-        ethernet.set_ethertype(EtherType(IPV4_ETHERTYPE));
-        ethernet.payload_mut().copy_from_slice(&ip_packet);
-    }
+    frame[0..6].copy_from_slice(&destination_mac.octets());
+    frame[6..12].copy_from_slice(&source_mac.octets());
+    frame[12..14].copy_from_slice(&IPV4_ETHERTYPE.to_be_bytes());
+    frame[14..].copy_from_slice(&ip_packet);
     frame
 }
 
@@ -159,12 +154,21 @@ pub fn parse_udp_ip_packet(packet: &[u8]) -> Option<UdpDatagram> {
 
 /// Parse a complete Ethernet frame carrying IPv4/UDP.
 pub fn parse_raw_udp_frame(frame: &[u8]) -> Option<(MacAddr, MacAddr, UdpDatagram)> {
-    let ethernet = EthernetPacket::new(frame)?;
-    if ethernet.get_ethertype().0 != IPV4_ETHERTYPE {
+    if frame.len() < 14 || u16::from_be_bytes([frame[12], frame[13]]) != IPV4_ETHERTYPE {
         return None;
     }
-    let datagram = parse_udp_ip_packet(ethernet.payload())?;
-    Some((ethernet.get_source(), ethernet.get_destination(), datagram))
+    let mac_at = |offset: usize| {
+        MacAddr::new(
+            frame[offset],
+            frame[offset + 1],
+            frame[offset + 2],
+            frame[offset + 3],
+            frame[offset + 4],
+            frame[offset + 5],
+        )
+    };
+    let datagram = parse_udp_ip_packet(&frame[14..])?;
+    Some((mac_at(6), mac_at(0), datagram))
 }
 
 #[cfg(test)]

@@ -26,10 +26,8 @@ $Shortcut.IconLocation = Join-Path $Destination "rustbox.ico"
 $Shortcut.Description = "MikroTik Winbox-style client"
 $Shortcut.Save()
 
-if (Get-Service -Name "npcap" -ErrorAction SilentlyContinue) {
-    Write-Host "Npcap service found: Layer 2 discovery available when run as Administrator."
-} else {
-    Write-Warning "Npcap is not installed. Install it from https://npcap.com for Layer 2 MAC discovery."
-}
-
 Write-Host "Installed RustBox to $Destination"
+Write-Host "Note: this Windows build has no packet-capture code and does not"
+Write-Host "require Npcap/Packet.dll. Layer-2 (MAC-Telnet/RoMON raw) discovery"
+Write-Host "is unavailable in the Windows build; IP-based Winbox and API"
+Write-Host "connections and UDP neighbor discovery work normally."

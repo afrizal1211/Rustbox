@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use pnet_datalink::MacAddr;
+use crate::MacAddr;
 use thiserror::Error;
 
 use crate::{

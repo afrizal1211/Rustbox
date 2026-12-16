@@ -137,17 +137,26 @@ fn format_mac(mac: [u8; 6]) -> String {
 
 /// Local NIC that owns the subnet of `source`, if any.
 pub fn ingress_interface(source: IpAddr) -> Option<String> {
-    pnet_datalink::interfaces()
-        .into_iter()
-        .find(|interface| {
-            interface
-                .ips
-                .iter()
-                .any(|network| ip_in_network(network.ip(), network.prefix(), source))
-        })
-        .map(|interface| interface.name)
+    #[cfg(feature = "packet")]
+    {
+        pnet_datalink::interfaces()
+            .into_iter()
+            .find(|interface| {
+                interface
+                    .ips
+                    .iter()
+                    .any(|network| ip_in_network(network.ip(), network.prefix(), source))
+            })
+            .map(|interface| interface.name)
+    }
+    #[cfg(not(feature = "packet"))]
+    {
+        let _ = source;
+        None
+    }
 }
 
+#[cfg_attr(not(feature = "packet"), allow(dead_code))]
 fn ip_in_network(network: IpAddr, prefix: u8, candidate: IpAddr) -> bool {
     match (network, candidate) {
         (IpAddr::V4(network), IpAddr::V4(candidate)) => {

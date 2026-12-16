@@ -8,17 +8,25 @@
 //! one from the MAC-Telnet project. MAC-Winbox uses the same EtherType but a
 //! proprietary handshake on top.
 
-use std::{
-    io,
-    time::{Duration, Instant},
-};
+#[cfg(feature = "packet")]
+use std::time::Instant;
+use std::{io, time::Duration};
 
-use pnet_datalink::{self, Channel, Config, DataLinkReceiver, DataLinkSender, MacAddr};
-use pnet_packet::{
-    ethernet::{EtherType, EthernetPacket, MutableEthernetPacket},
-    MutablePacket, Packet,
-};
+use crate::MacAddr;
+#[cfg(feature = "packet")]
+use pnet_datalink::{Channel, Config, DataLinkReceiver, DataLinkSender};
 use thiserror::Error;
+
+/// Error for entry points compiled without packet capture: the
+/// capability is unavailable (not a privilege problem), so the UI
+/// keeps IP-only mode without prompting for Npcap/root.
+#[cfg(not(feature = "packet"))]
+fn packet_unavailable() -> L2Error {
+    L2Error::DataLink(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "packet capture is not available in this build (Npcap-free Windows build)",
+    ))
+}
 
 /// EtherType shared by MAC-Telnet and MAC-Winbox.
 pub const MAC_TELNET_ETHERTYPE: u16 = 0x8822;
@@ -116,6 +124,7 @@ impl L2Error {
     }
 }
 
+#[cfg(feature = "packet")]
 fn is_privilege_error(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::PermissionDenied {
         return true;
@@ -153,7 +162,10 @@ impl L2Frame {
     }
 }
 
-/// Build a complete Ethernet frame.
+/// Build a complete Ethernet frame: destination MAC, source MAC,
+/// big-endian EtherType, then payload. Byte-identical to the
+/// pnet packet layout, without depending on pnet types (so the
+/// codec also works in packet-capture-free builds).
 pub fn build_ethernet_frame(
     source: MacAddr,
     destination: MacAddr,
@@ -161,23 +173,33 @@ pub fn build_ethernet_frame(
     payload: &[u8],
 ) -> Vec<u8> {
     let mut buffer = vec![0u8; 14 + payload.len()];
-    let mut frame = MutableEthernetPacket::new(&mut buffer)
-        .expect("buffer is exactly sized for an Ethernet frame plus payload");
-    frame.set_destination(destination);
-    frame.set_source(source);
-    frame.set_ethertype(EtherType(ethertype));
-    frame.payload_mut().copy_from_slice(payload);
+    buffer[0..6].copy_from_slice(&destination.octets());
+    buffer[6..12].copy_from_slice(&source.octets());
+    buffer[12..14].copy_from_slice(&ethertype.to_be_bytes());
+    buffer[14..].copy_from_slice(payload);
     buffer
 }
 
 /// Parse a complete Ethernet frame.
 pub fn parse_ethernet_frame(bytes: &[u8]) -> Result<L2Frame, L2Error> {
-    let frame = EthernetPacket::new(bytes).ok_or(L2Error::ShortFrame(bytes.len()))?;
+    if bytes.len() < 14 {
+        return Err(L2Error::ShortFrame(bytes.len()));
+    }
+    let mac_at = |offset: usize| {
+        MacAddr::new(
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+            bytes[offset + 4],
+            bytes[offset + 5],
+        )
+    };
     Ok(L2Frame {
-        destination: frame.get_destination(),
-        source: frame.get_source(),
-        ethertype: frame.get_ethertype().0,
-        payload: frame.payload().to_vec(),
+        destination: mac_at(0),
+        source: mac_at(6),
+        ethertype: u16::from_be_bytes([bytes[12], bytes[13]]),
+        payload: bytes[14..].to_vec(),
     })
 }
 
@@ -330,8 +352,11 @@ impl MtControl {
 pub struct L2Access {
     interface_name: String,
     mac: MacAddr,
+    #[cfg(feature = "packet")]
     sender: Box<dyn DataLinkSender>,
+    #[cfg(feature = "packet")]
     receiver: Box<dyn DataLinkReceiver>,
+    #[cfg_attr(not(feature = "packet"), allow(dead_code))]
     read_timeout: Duration,
 }
 
@@ -339,6 +364,7 @@ impl L2Access {
     /// Open a raw Ethernet channel on `interface`.
     ///
     /// Returns [`L2Error::NoPrivilege`] when the OS denies raw socket access.
+    #[cfg(feature = "packet")]
     pub fn open(interface: &str) -> Result<Self, L2Error> {
         let interfaces = pnet_datalink::interfaces();
         let iface = interfaces
@@ -371,10 +397,24 @@ impl L2Access {
         }
     }
 
+    /// Open a raw Ethernet channel on `interface` (packet capture
+    /// not compiled in: always unavailable, IP mode unaffected).
+    #[cfg(not(feature = "packet"))]
+    pub fn open(_interface: &str) -> Result<Self, L2Error> {
+        Err(packet_unavailable())
+    }
+
     /// Open the first usable non-loopback interface.
+    #[cfg(feature = "packet")]
     pub fn open_default() -> Result<Self, L2Error> {
         let name = default_interface_name()?;
         Self::open(&name)
+    }
+
+    /// Open the first usable non-loopback interface.
+    #[cfg(not(feature = "packet"))]
+    pub fn open_default() -> Result<Self, L2Error> {
+        Err(packet_unavailable())
     }
 
     /// Interface name.
@@ -388,6 +428,7 @@ impl L2Access {
     }
 
     /// Send one MAC-Telnet payload to `destination`.
+    #[cfg(feature = "packet")]
     pub fn send_mac_telnet(&mut self, destination: MacAddr, payload: &[u8]) -> Result<(), L2Error> {
         let frame = build_ethernet_frame(self.mac, destination, MAC_TELNET_ETHERTYPE, payload);
         match self.sender.send_to(&frame, None) {
@@ -397,7 +438,18 @@ impl L2Access {
         }
     }
 
+    /// Send one MAC-Telnet payload to `destination`.
+    #[cfg(not(feature = "packet"))]
+    pub fn send_mac_telnet(
+        &mut self,
+        _destination: MacAddr,
+        _payload: &[u8],
+    ) -> Result<(), L2Error> {
+        Err(packet_unavailable())
+    }
+
     /// Send an arbitrary Ethernet frame.
+    #[cfg(feature = "packet")]
     pub fn send_frame(
         &mut self,
         destination: MacAddr,
@@ -412,7 +464,19 @@ impl L2Access {
         }
     }
 
+    /// Send an arbitrary Ethernet frame.
+    #[cfg(not(feature = "packet"))]
+    pub fn send_frame(
+        &mut self,
+        _destination: MacAddr,
+        _ethertype: u16,
+        _payload: &[u8],
+    ) -> Result<(), L2Error> {
+        Err(packet_unavailable())
+    }
+
     /// Receive the next frame, or `None` on read timeout.
+    #[cfg(feature = "packet")]
     pub fn recv_frame(&mut self) -> Result<Option<L2Frame>, L2Error> {
         let started = Instant::now();
         match self.receiver.next() {
@@ -428,9 +492,22 @@ impl L2Access {
             Err(err) => Err(L2Error::DataLink(err)),
         }
     }
+
+    /// Receive the next frame (packet capture not compiled in).
+    #[cfg(not(feature = "packet"))]
+    pub fn recv_frame(&mut self) -> Result<Option<L2Frame>, L2Error> {
+        Err(packet_unavailable())
+    }
 }
 
 /// Name of the first usable non-loopback interface.
+#[cfg(not(feature = "packet"))]
+pub fn default_interface_name() -> Result<String, L2Error> {
+    Err(packet_unavailable())
+}
+
+/// Name of the first usable non-loopback interface.
+#[cfg(feature = "packet")]
 pub fn default_interface_name() -> Result<String, L2Error> {
     pnet_datalink::interfaces()
         .into_iter()
@@ -442,19 +519,26 @@ pub fn default_interface_name() -> Result<String, L2Error> {
 /// Human-readable NIC name. On Windows the raw Npcap name
 /// (`\\Device\\NPF_{GUID}`) is replaced with the interface description.
 pub fn nic_display_name(raw: &str) -> String {
-    let Some(interface) = pnet_datalink::interfaces()
-        .into_iter()
-        .find(|interface| interface.name == raw)
-    else {
-        return raw.to_string();
-    };
-
-    #[cfg(windows)]
-    if !interface.description.is_empty() {
-        return interface.description;
+    #[cfg(not(feature = "packet"))]
+    {
+        raw.to_string()
     }
+    #[cfg(feature = "packet")]
+    {
+        let Some(interface) = pnet_datalink::interfaces()
+            .into_iter()
+            .find(|interface| interface.name == raw)
+        else {
+            return raw.to_string();
+        };
 
-    interface.name
+        #[cfg(windows)]
+        if !interface.description.is_empty() {
+            return interface.description;
+        }
+
+        interface.name
+    }
 }
 
 #[cfg(test)]

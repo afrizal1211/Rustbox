@@ -6,7 +6,7 @@
 
 use std::{fmt, str::FromStr};
 
-use pnet_datalink::MacAddr;
+use crate::MacAddr;
 use thiserror::Error;
 
 /// RoMON EtherType.

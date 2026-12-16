@@ -11,7 +11,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -19,7 +19,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use pnet_datalink::MacAddr;
+#[cfg(feature = "packet")]
+use std::net::IpAddr;
+
+use crate::MacAddr;
 use rustbox_protocol::login::md5_response;
 use thiserror::Error;
 use tokio::{
@@ -231,15 +234,23 @@ impl DatagramIo for RawIo {
 }
 
 fn interface_ipv4(interface: &str) -> Option<Ipv4Addr> {
-    pnet_datalink::interfaces()
-        .into_iter()
-        .find(|candidate| candidate.name == interface)?
-        .ips
-        .iter()
-        .find_map(|network| match network.ip() {
-            IpAddr::V4(ip) => Some(ip),
-            IpAddr::V6(_) => None,
-        })
+    #[cfg(feature = "packet")]
+    {
+        pnet_datalink::interfaces()
+            .into_iter()
+            .find(|candidate| candidate.name == interface)?
+            .ips
+            .iter()
+            .find_map(|network| match network.ip() {
+                IpAddr::V4(ip) => Some(ip),
+                IpAddr::V6(_) => None,
+            })
+    }
+    #[cfg(not(feature = "packet"))]
+    {
+        let _ = interface;
+        None
+    }
 }
 
 /// Authenticated MAC-Telnet terminal session.
@@ -813,17 +824,32 @@ async fn recv_frame(
 }
 
 fn local_mac() -> Option<MacAddr> {
-    pnet_datalink::interfaces()
-        .into_iter()
-        .find(|interface| !interface.is_loopback() && interface.is_up())
-        .and_then(|interface| interface.mac)
+    #[cfg(feature = "packet")]
+    {
+        pnet_datalink::interfaces()
+            .into_iter()
+            .find(|interface| !interface.is_loopback() && interface.is_up())
+            .and_then(|interface| interface.mac)
+    }
+    #[cfg(not(feature = "packet"))]
+    {
+        None
+    }
 }
 
 fn interface_mac(name: &str) -> Option<MacAddr> {
-    pnet_datalink::interfaces()
-        .into_iter()
-        .find(|interface| interface.name == name)
-        .and_then(|interface| interface.mac)
+    #[cfg(feature = "packet")]
+    {
+        pnet_datalink::interfaces()
+            .into_iter()
+            .find(|interface| interface.name == name)
+            .and_then(|interface| interface.mac)
+    }
+    #[cfg(not(feature = "packet"))]
+    {
+        let _ = name;
+        None
+    }
 }
 
 fn random_session_key() -> u16 {
@@ -984,6 +1010,9 @@ mod tests {
         assert_eq!(controls[1].data, b"xterm");
     }
 
+    // Needs a real local interface MAC (packet feature enumerates
+    // interfaces); UDP-only builds cannot run it.
+    #[cfg(feature = "packet")]
     #[tokio::test]
     async fn udp_handshake_and_end_session() {
         let mock = UdpSocket::bind("127.0.0.1:0").await.unwrap();

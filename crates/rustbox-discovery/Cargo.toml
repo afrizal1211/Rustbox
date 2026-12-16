@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["packet"]
+packet = ["dep:pnet_datalink"]
+
 [dependencies]
 rustbox-protocol = { path = "../rustbox-protocol" }
 tokio.workspace = true
@@ -13,5 +17,5 @@ socket2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 pnet_packet.workspace = true
-pnet_datalink.workspace = true
+pnet_datalink = { workspace = true, optional = true }
 async-trait = "0.1"
