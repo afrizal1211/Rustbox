@@ -1,10 +1,27 @@
 name: CI and Release
 
+# Trigger matrix:
+#   push branches:[main] -> check + build (compile validation only; no packaging)
+#   pull_request         -> check + build (compile validation only; no packaging)
+#   push tags:["v*"]     -> check + build + canonical packaging + SHA256SUMS
+#                           generation (workflow artifacts only)
+#   workflow_dispatch    -> check + build; packaging + SHA256SUMS verification
+#                           only with dry_run_packaging=true (validation-*
+#                           artifact names, workflow artifacts only)
+# No trigger path publishes or uploads to GitHub Releases. Publication stays
+# manual (Option B; see the checksums job comment below).
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      dry_run_packaging:
+        description: "Dry-run packaging validation (validation-* names; workflow artifacts only, no release)"
+        type: boolean
+        default: false
+        required: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,6 +53,13 @@ jobs:
   build:
     name: Release ${{ matrix.name }}
     needs: check
+    # Serialize same-ref builds across runs, per matrix leg so linux/windows
+    # legs of one run still run in parallel. Never cancel mid-build.
+    concurrency:
+      group: ci-release-build-${{ github.ref }}-${{ matrix.name }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -65,60 +89,109 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libgtk-3-dev \
             libdbus-1-dev pkg-config
       - run: cargo build --release --target ${{ matrix.target }} -p rustbox-ui
-      - name: Package Linux artifact
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/rustbox dist/
-          cp packaging/rustbox.desktop packaging/rustbox.svg packaging/install-linux.sh dist/
-          tar -C dist -czf rustbox-${{ matrix.name }}.tar.gz .
-      - name: Package Windows artifact
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/rustbox.exe dist/
-          Copy-Item packaging/rustbox.ico, packaging/install-windows.ps1, packaging/README-WINDOWS.txt, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath rustbox-${{ matrix.name }}.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rustbox-${{ matrix.name }}
-          path: rustbox-${{ matrix.name }}.*
-          if-no-files-found: error
-
-  release:
-    name: Publish GitHub Release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - name: Publish release notes and assets
+      # Packaging version label, single source for both packaging steps.
+      # Tag runs (unless a dry run is forced) keep the canonical label: the
+      # tag name without the leading v. Every other run derives the label
+      # from the Cargo.toml workspace version as
+      # "validation-<workspace-version>-<run_number>", e.g.
+      # validation-0.2.0-pre.3-42. The leading "validation-" plus run number
+      # can never match a canonical RustBox-<x.y.z[-pre.N]>-<platform>*
+      # release name, so dry-run artifacts cannot be mistaken for a release.
+      - name: Resolve artifact version label
+        id: version
+        # Explicit bash: default shell on windows-latest is pwsh, where this
+        # script would fail. Git Bash is present on windows-latest runners.
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          DRY_RUN_PACKAGING: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging }}
         run: |
           set -eu
-          TAG="${GITHUB_REF_NAME}"
-          NOTES="RELEASE_NOTES_${TAG}.md"
-          TITLE="RustBox ${TAG}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ -f "$NOTES" ]; then
-              gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES"
-            else
-              gh release edit "$TAG" --title "$TITLE" --generate-notes
-            fi
+          if [ "${DRY_RUN_PACKAGING}" != "true" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            LABEL="${GITHUB_REF_NAME#v}"
           else
-            if [ -f "$NOTES" ]; then
-              gh release create "$TAG" --title "$TITLE" --notes-file "$NOTES"
-            else
-              gh release create "$TAG" --title "$TITLE" --generate-notes
-            fi
+            CARGO_VERSION="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version[[:space:]]*=/{match($0,/"[^"]+"/); print substr($0,RSTART+1,RLENGTH-2); exit}' Cargo.toml)"
+            test -n "${CARGO_VERSION}"
+            LABEL="validation-${CARGO_VERSION}-${GITHUB_RUN_NUMBER}"
           fi
-          gh release upload "$TAG" release-assets/* --clobber
+          echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
+          echo "Packaging label: ${LABEL}"
+      # Packaging runs on tag pushes (canonical names) and on dry-run
+      # dispatches (validation-* names) only. On ordinary branch pushes and
+      # PRs the cargo build above still runs (build validation), but no
+      # artifact is produced.
+      - name: Package Linux artifact
+        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging)) && runner.os == 'Linux'
+        run: |
+          set -eu
+          ARTIFACT_NAME="RustBox-${{ steps.version.outputs.label }}-${{ matrix.name }}.tar.gz"
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/rustbox dist/
+          cp packaging/rustbox.desktop packaging/rustbox.svg packaging/setup-l2-caps.sh LICENSE dist/
+          chmod 755 dist/rustbox dist/setup-l2-caps.sh
+          tar -C dist -czf "${ARTIFACT_NAME}" .
+      - name: Package Windows artifact
+        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging)) && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Version = "${{ steps.version.outputs.label }}"
+          $Artifact = "RustBox-$Version-${{ matrix.name }}.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/rustbox.exe dist/
+          Copy-Item packaging/README-WINDOWS.txt, LICENSE, packaging/rustbox.ico dist/
+          Compress-Archive -Path dist/* -DestinationPath $Artifact
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging)
+        with:
+          name: RustBox-${{ matrix.name }}
+          path: RustBox-*-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  # Manual publication (Option B, coordinator-approved):
+  # CI builds/prepares artifacts only. CI never publishes a GitHub release.
+  # After a successful tag run (v<version>):
+  #   1. Download workflow artifacts: RustBox-<version>-linux-x86_64.tar.gz,
+  #      RustBox-<version>-windows-x86_64.zip, and SHA256SUMS from `checksums`.
+  #   2. Build the Arch package separately (Distrobox):
+  #      RustBox-<version>-linux-x86_64.pkg.tar.zst
+  #   3. Regenerate SHA256SUMS over the final set to publish (the CI file
+  #      covers windows+linux only; add the pkg and any notes asset) and
+  #      verify it with `sha256sum -c SHA256SUMS` before publishing.
+  #   4. Single approved manual publication, all assets in one create
+  #      (add --prerelease for pre-releases):
+  #        gh release create v<version> --title "RustBox v<version>" --notes-file RELEASE_NOTES_v<version>.md RustBox-<version>-windows-x86_64.zip RustBox-<version>-linux-x86_64.tar.gz RustBox-<version>-linux-x86_64.pkg.tar.zst RELEASE_NOTES_v<version>.md SHA256SUMS
+  #      gh release create fails if the release already exists; that inherent
+  #      guard replaces the old view-edit/upload path. Do not add assets in a
+  #      second step afterwards.
+  checksums:
+    name: SHA256SUMS (workflow artifact only)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      # Explicit file list (not a bare "*" glob) excludes SHA256SUMS itself
+      # by construction: the manifest never lists itself.
+      - name: Generate SHA256SUMS over CI artifacts
+        run: |
+          set -eu
+          cd artifacts
+          sha256sum RustBox-*-windows-x86_64.zip RustBox-*-linux-x86_64.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      # Dry runs must fail on any mismatch between manifest and artifacts.
+      - name: Verify SHA256SUMS (dry run)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run_packaging
+        run: |
+          set -eu
+          cd artifacts
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: artifacts/SHA256SUMS
+          if-no-files-found: error
 
