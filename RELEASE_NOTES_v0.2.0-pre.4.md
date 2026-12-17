@@ -117,9 +117,9 @@ scrubbing, and completes the Arch and Windows packaging.
 - **Linux portable (recommended on Bazzite):** download `RustBox-0.2.0-pre.4-linux-x86_64.tar.gz`,
   extract, run `./rustbox`. Desktop files (`packaging/rustbox.desktop`, `packaging/rustbox.svg`)
   are included; Layer-2 discovery needs `CAP_NET_RAW` (`packaging/setup-l2-caps.sh`).
-- **Arch Linux:** install `RustBox-0.2.0-pre.4-linux-x86_64.pkg.tar.zst` with pacman,
-  or build from `packaging/PKGBUILD` (`makepkg`), which fetches the canonical
-  `v0.2.0-pre.4` tag archive from GitHub with a pinned SHA-256.
+- **Arch Linux:** build from `packaging/PKGBUILD` (`makepkg`), which fetches the canonical
+  `v0.2.0-pre.4` tag archive from GitHub with a pinned SHA-256, then install the result
+  with pacman. (No prebuilt .pkg.tar.zst is attached to this release.)
   pkgver `0.2.0.pre.4` maps to tag `v0.2.0-pre.4` (Arch pkgver cannot contain `-`).
 - **Windows:** download `RustBox-0.2.0-pre.4-windows-x86_64.zip`, extract, run `rustbox.exe`.
   **Npcap is not required** (no packet-capture driver binding is linked). Raw Layer-2 features are unavailable;
@@ -131,9 +131,9 @@ scrubbing, and completes the Arch and Windows packaging.
 
 Canonical names only (attached to this release; hashes in SHA256SUMS):
 
-- `RustBox-0.2.0-pre.4-windows-x86_64.zip`
+- `RustBox-0.2.0-pre.4-windows-x86_64.zip` (CI MSVC build)
 - `RustBox-0.2.0-pre.4-linux-x86_64.tar.gz`
-- `RustBox-0.2.0-pre.4-linux-x86_64.pkg.tar.zst`
+- `RELEASE_NOTES_v0.2.0-pre.4.md`
 - `SHA256SUMS`
 
 ## Connection requirements
@@ -159,7 +159,9 @@ Canonical names only (attached to this release; hashes in SHA256SUMS):
   unavailable (no packet capture). MNDP over UDP and gateway (word-query) RoMON remain available.
 - **Clean-Windows acceptance not performed:** the build is PE import-verified, but no launch
   test on a clean Windows machine (without Npcap) has been performed.
-- **MSVC build not performed:** the Windows executable is GNU-built; no MSVC build was produced.
+- **MSVC runtime not tested on Windows:** the Windows executable in this release is the
+  CI-built MSVC build (PE-inspected; imports `VCRUNTIME140.dll`). Whether that runtime is
+  present on a clean Windows installation is unverified — see the Windows testing notice.
 - **Physical hardware validation blocked:** no physical wave2 AP or RouterBOARD device was
   available; CapsMAN/WiFi and RouterBOARD values remain lab/catalog-verified only.
 - **RouterOS 6 gaps:** IPv6 neighbor and CAPsMAN registration are unsupported on ROS 6 and are
