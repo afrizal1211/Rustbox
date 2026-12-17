@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "rustbox-discovery"
-version = "0.2.0-pre.3"
+version = "0.2.0-pre.4"
 dependencies = [
  "async-trait",
  "pnet_datalink",
@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "rustbox-protocol"
-version = "0.2.0-pre.3"
+version = "0.2.0-pre.4"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -3492,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "rustbox-storage"
-version = "0.2.0-pre.3"
+version = "0.2.0-pre.4"
 dependencies = [
  "flate2",
  "keyring",
@@ -3505,7 +3505,7 @@ dependencies = [
 
 [[package]]
 name = "rustbox-ui"
-version = "0.2.0-pre.3"
+version = "0.2.0-pre.4"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -6,6 +6,17 @@ All notable changes to RustBox are documented here. The format follows
 
 ## [Unreleased]
 
+### Windows Platform Testing Status
+
+- Windows x86_64 build artifacts are generated through CI.
+- GNU and MSVC build configurations are retained where supported by the CI toolchain.
+- Build and packaging checks do not establish native Windows runtime compatibility.
+- The project is currently developed and verified from Linux.
+- No native Windows machine or Windows VM was available for runtime acceptance.
+- Windows startup, GUI rendering, runtime dependency behavior, and RouterOS connectivity remain untested.
+- The MSVC executable imports `VCRUNTIME140.dll`; whether the required runtime is present on a clean Windows installation is unverified.
+- Future releases containing Windows binaries include this testing-status notice in their release notes.
+
 ### Known limitations
 
 - Winbox `.jg` catalog retrieval through mproxy `[2, 2]` returned M2 status

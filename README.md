@@ -24,8 +24,9 @@ supervisor. It speaks several MikroTik transports:
 
 The application ships prebuilt releases for Linux and Windows. macOS is
 unsupported in prebuilt releases but can be compiled locally from source.
-Layer 2 features need `CAP_NET_RAW` on Linux or Npcap + Administrator on
-Windows; without those RustBox degrades cleanly to IP-only mode.
+Layer 2 features need `CAP_NET_RAW` on Linux (Windows builds ship without
+the packet-capture driver binding, so L2 is unavailable there); without it
+RustBox degrades cleanly to IP-only mode.
 
 ## Building from Source
 
@@ -50,13 +51,13 @@ sudo apt install -y build-essential pkg-config libxkbcommon-dev \
 
 ### Windows
 
-Install Rust stable with the MSVC toolchain and the Visual Studio C++ build
-tools, plus [Npcap](https://npcap.com) for Layer 2 access. For the Npcap SDK,
-extract it and point `LIB` at the 64-bit libraries before building:
-
-```powershell
-$env:LIB = "C:\npcap-sdk\Lib\x64;$env:LIB"
-```
+Install Rust stable with either the GNU toolchain
+(`x86_64-pc-windows-gnu`, used by the prebuilt Windows binaries) or the
+MSVC toolchain (`x86_64-pc-windows-msvc`, Visual Studio C++ build tools).
+No Npcap SDK is needed to build: the packet-capture driver binding
+(`pnet_datalink`) is feature-gated off on Windows, so the binary does not
+link `Packet.dll`/`wpcap.dll`. See "Windows support" below for the testing
+status of these builds.
 
 ### Build
 
@@ -94,8 +95,52 @@ target/release/rustbox
 - Windows: `powershell -ExecutionPolicy Bypass -File packaging\install-windows.ps1`
 - Arch: `packaging/PKGBUILD`
 
-Layer 2 discovery (MAC-Telnet, raw RoMON) needs `CAP_NET_RAW` on Linux or
-Npcap + Administrator on Windows. Without it RustBox stays in IP-only mode.
+Layer 2 discovery (MAC-Telnet, raw RoMON) needs `CAP_NET_RAW` on Linux.
+Windows builds ship without the packet-capture driver binding, so L2 is
+unavailable there (MNDP over UDP still works). Without `CAP_NET_RAW`
+RustBox stays in IP-only mode.
+
+## Windows support
+
+RustBox provides Windows x86_64 build artifacts through its CI build
+pipeline.
+
+**Testing status: Not yet technically tested on Windows.**
+
+The project is currently developed and verified using a Linux
+environment. Windows executables may be cross-compiled and packaged
+through CI, but have not yet undergone runtime testing on a native
+Windows installation or Windows virtual machine.
+
+Consequently:
+
+- Windows compilation and packaging may be verified through CI.
+- Windows executable architecture and PE imports may be inspected.
+- Native Windows application startup has not been verified.
+- GUI rendering on Windows has not been verified.
+- RouterOS connectivity from Windows has not been verified.
+- Required Windows runtime dependencies have not been validated on a
+  clean Windows installation.
+
+Windows users should consider the current builds experimental until
+native Windows runtime testing is completed.
+
+Two Windows distributions exist: the canonical GNU build
+(`x86_64-pc-windows-gnu`, no Packet/wpcap imports, UCRT-based) and an
+MSVC build (`x86_64-pc-windows-msvc`, produced by CI) whose observed
+imports include `VCRUNTIME140.dll`. Whether that runtime is present on
+a given clean Windows installation is unverified — the MSVC build's
+runtime dependency requires native Windows verification before it can
+be considered tested. No runtime DLLs are bundled with either build.
+
+| Platform | Build | Packaging | Runtime | GUI acceptance |
+|---|---|---|---|---|
+| Linux x86_64 | Verified | Verified | Bazzite startup verified | Full interaction pending |
+| Windows GNU x86_64 | CI verified | CI verified | Not tested on Windows | Not tested |
+| Windows MSVC x86_64 | CI verified where available | CI verified where available | Not tested on Windows | Not tested |
+
+Future releases containing Windows binaries carry the same testing
+notice in their release notes.
 
 ## Vibecoded
 

@@ -1,8 +1,8 @@
 # Maintainer: RustBox maintainers
 pkgname=rustbox
-# Arch pkgver cannot contain '-'; 0.2.0.pre.3 maps to the
-# SemVer prerelease tag v0.2.0-pre.3 (RustBox 0.2.0 Pre-release 3).
-pkgver=0.2.0.pre.3
+# Arch pkgver cannot contain '-'; 0.2.0.pre.4 maps to the
+# SemVer prerelease tag v0.2.0-pre.4 (RustBox 0.2.0 Pre-release 4).
+pkgver=0.2.0.pre.4
 pkgrel=1
 pkgdesc="Native Winbox-style MikroTik RouterOS management client"
 arch=('x86_64' 'aarch64')
@@ -11,18 +11,11 @@ license=('MIT')
 # winit/xkbcommon dlopen the X11 libraries at runtime (not linked).
 depends=('glibc' 'gcc-libs' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon-x11')
 makedepends=('cargo' 'rust' 'pkgconf')
-# Canonical source: the GitHub archive of tag v0.2.0-pre.3.
-# This recipe revision lives in a follow-up commit after the tag
-# (the tagged tree necessarily predates its own archive checksum);
-# the tag itself is immutable.
-source=("https://github.com/afrizal1211/Rustbox/archive/refs/tags/v0.2.0-pre.3.tar.gz")
-sha256sums=('c1fd539272b22c570b1482570e6b4640b3ce7b554d2eec29978dd085995c5042')
-
-prepare() {
-    # GitHub archives extract to Rustbox-<tag>/; normalize to the
-    # rustbox-$pkgver/ layout build() and package() expect.
-    mv "$srcdir/Rustbox-0.2.0-pre.3" "$srcdir/rustbox-$pkgver"
-}
+# Pre-tag local snapshot semantics (replaced by the canonical tag
+# archive in a follow-up commit after v0.2.0-pre.4 is pushed):
+# deterministic snapshot of the release source tree.
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('a6e304694de9eaf2e97417f47e18a7b4ea312e071625c2fd73cc4e3878644c76')
 
 build() {
     cd "$srcdir/rustbox-$pkgver"

@@ -1,4 +1,4 @@
-RustBox 0.2.0-pre.3 for Windows (x86_64) — standalone build
+RustBox 0.2.0-pre.4 for Windows (x86_64) — standalone build
 ============================================================
 
 System requirements
